@@ -732,6 +732,7 @@ def test_markdown_keeps_both_regular_and_final_pytest_warning_sections() -> None
         "  /tmp/demo/tests/test_demo_unit.py:5: UserWarning: ordinary test warning\n\n"
         "-- Docs: warnings\n"
         "=== warnings summary (final) ===\n"
+        "conftest.py:7\n"
         "  /tmp/demo/conftest.py:7: UserWarning: late terminal warning\n\n"
         "-- Docs: warnings\n1 passed, 2 warnings in 0.01s"
     )
@@ -740,6 +741,9 @@ def test_markdown_keeps_both_regular_and_final_pytest_warning_sections() -> None
     assert output.count("late terminal warning") == 1
     assert output.count("UserWarning — 1 occurrence") == 2
     assert output.count("Affected tests:") == 1
+    assert "Source: demo/conftest.py:7" in output
+    assert "- demo/tests/test_demo_unit.py::test_warns" in output
+    assert "- conftest.py:7" not in output
 
 
 def test_markdown_test_failure_summary_only_names_failed_integrations_and_strips_ansi() -> None:
