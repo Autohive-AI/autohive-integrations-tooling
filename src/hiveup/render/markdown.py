@@ -295,7 +295,7 @@ def _pytest_warnings(output: str, integration: str) -> list[_WarningSummary]:
             for test in affected_tests:
                 if test not in warning.tests:
                     warning.tests.append(test)
-        elif line and not line[0].isspace() and "::" in line:
+        elif line and not line[0].isspace() and not re.fullmatch(r".+:(?:\d+| \d+ warnings?)", line.strip()):
             affected_tests.append(line.strip())
     return list(grouped.values())
 

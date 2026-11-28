@@ -725,10 +725,11 @@ def test_unknown_warning_paths_do_not_collapse_distinct_sources() -> None:
     assert "/unknown/" not in output
 
 
-def test_markdown_keeps_both_regular_and_final_pytest_warning_sections() -> None:
+@pytest.mark.parametrize("nodeid", ["demo/tests/test_demo_unit.py::test_warns", "demo/tests/test_demo_unit.py"])
+def test_markdown_keeps_both_regular_and_final_pytest_warning_sections(nodeid: str) -> None:
     raw = (
         "=== warnings summary ===\n"
-        "demo/tests/test_demo_unit.py::test_warns\n"
+        f"{nodeid}\n"
         "  /tmp/demo/tests/test_demo_unit.py:5: UserWarning: ordinary test warning\n\n"
         "-- Docs: warnings\n"
         "=== warnings summary (final) ===\n"
@@ -742,7 +743,7 @@ def test_markdown_keeps_both_regular_and_final_pytest_warning_sections() -> None
     assert output.count("UserWarning — 1 occurrence") == 2
     assert output.count("Affected tests:") == 1
     assert "Source: demo/conftest.py:7" in output
-    assert "- demo/tests/test_demo_unit.py::test_warns" in output
+    assert f"- {nodeid}" in output
     assert "- conftest.py:7" not in output
 
 
