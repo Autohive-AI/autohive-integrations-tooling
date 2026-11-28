@@ -235,13 +235,15 @@ class _FetchUsage(ast.NodeVisitor):
         self.class_outer = class_outer
         self.later_writes = later_writes
 
-    def _class_escapes(self, node: ast.ClassDef):
+    def _class_escapes(self, node: ast.ClassDef, *, nested_classes: bool = True):
         # Explicitly escaped class bindings are outside the class-local model.
         pending = list(node.body)
         while pending:
             child = pending.pop()
             if isinstance(child, (ast.Nonlocal, ast.Global)):
                 yield from child.names
+            elif isinstance(child, ast.ClassDef) and not nested_classes:
+                continue
             elif not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                 pending.extend(ast.iter_child_nodes(child))
 
@@ -263,7 +265,12 @@ class _FetchUsage(ast.NodeVisitor):
         enclosing = class_outer if class_outer is not None else outer
         self.bindings = enclosing.copy()
         self.class_outer = enclosing.copy()
-        self.function_scope = False
+        if function_scope:
+            # Class locals use LOAD_NAME, not the enclosing function's closure.
+            local_names = {name for statement in node.body for name in self._written_names(statement, lexical=True)}
+            local_names.difference_update(self._class_escapes(node, nested_classes=False))
+            for name in local_names:
+                self.bindings.pop(name, None)
         for parameter in node.type_params:
             self.bindings.pop(parameter.name, None)
             self.class_outer.pop(parameter.name, None)
@@ -316,7 +323,7 @@ class _FetchUsage(ast.NodeVisitor):
             self.visit(node.target.value)
             if isinstance(node.target, ast.Subscript):
                 self.visit(node.target.slice)
-        if not self.function_scope and not self.deferred_annotations:
+        if (not self.function_scope or self.class_outer is not None) and not self.deferred_annotations:
             self.visit(node.annotation)
 
     def visit_TypeAlias(self, node: ast.TypeAlias):
@@ -422,8 +429,8 @@ class _FetchUsage(ast.NodeVisitor):
 
     visit_AsyncWith = visit_With
 
-    def _written_names(self, node: ast.AST):
-        """Names a statement can rebind in its enclosing scope."""
+    def _written_names(self, node: ast.AST, *, lexical: bool = False):
+        """Names a statement can rebind, or declare local with lexical=True."""
         children = ast.iter_child_nodes(node)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             yield node.name
@@ -434,7 +441,8 @@ class _FetchUsage(ast.NodeVisitor):
                 children.extend([*(arg.annotation for arg in args), node.returns])
         elif isinstance(node, ast.ClassDef):
             yield node.name
-            yield from self._class_escapes(node)
+            if not lexical:
+                yield from self._class_escapes(node)
             children = [*node.decorator_list, *node.bases, *node.keywords]
         elif isinstance(node, ast.Lambda):
             children = [*node.args.defaults, *node.args.kw_defaults]
@@ -445,12 +453,14 @@ class _FetchUsage(ast.NodeVisitor):
             children = []
             if node.value is not None:
                 children.extend([node.value, node.target])
+            elif lexical and node.simple:
+                children.append(node.target)
             elif isinstance(node.target, (ast.Attribute, ast.Subscript)):
                 # An annotation alone does not bind its target.
                 children.append(node.target.value)
                 if isinstance(node.target, ast.Subscript):
                     children.append(node.target.slice)
-            if not self.function_scope and not self.deferred_annotations:
+            if (not self.function_scope or self.class_outer is not None) and not self.deferred_annotations:
                 children.append(node.annotation)
         elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             for target in self._walrus_targets(node):
@@ -470,7 +480,7 @@ class _FetchUsage(ast.NodeVisitor):
             yield node.rest
         for child in children:
             if child is not None:
-                yield from self._written_names(child)
+                yield from self._written_names(child, lexical=lexical)
 
     def visit_Try(self, node: ast.Try | ast.TryStar):
         handler_entry = self.bindings.copy()
