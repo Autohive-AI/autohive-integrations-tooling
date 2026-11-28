@@ -103,6 +103,7 @@ def test_focused_fetch_check_reports_unverifiable_sdk_requirements(tmp_path: Pat
         "class response:\n    items = response.get('items')\nreturn response.items",
         "response = await context.fetch(url)\ndef parse(items: response.get('type', list)):\n    return items",
         "response = await context.fetch(url)\ndef parse() -> response.get('type', list):\n    return []",
+        "response = await context.fetch(url)\nclass Parsed:\n    (response): dict\n    items = response.get('items')",
         "response = await context.fetch(url)\nclass Parsed:\n    items: response.get('type', list)",
         "response = await context.fetch(url)\nclass Parsed:\n    items: response.get('type', list) = []",
         "response = await context.fetch(url)\nfor response['item'] in [1]:\n    pass",
@@ -130,6 +131,29 @@ def test_fetch_check_rejects_unambiguous_raw_response_uses(tmp_path: Path, body:
     integration = _integration(tmp_path, source)
 
     assert check_fetch(integration).status == "failed"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "response = ActionResult(data=response)",
+        "response: dict\nresult = ActionResult(data=response)",
+        "result = ActionResult(data=response)\nif False:\n    response = None",
+        "class Nested:\n    response = ActionResult(data=response)",
+    ],
+)
+def test_fetch_check_does_not_confuse_class_global_fallback_with_enclosing_response(tmp_path: Path, body: str) -> None:
+    source = (
+        "from autohive_integrations_sdk import ActionResult, ExecutionContext\n"
+        "response = {'items': [42]}\n"
+        "async def execute(context: ExecutionContext):\n"
+        "    fetched = await context.fetch(url)\n"
+        "    response = fetched\n"
+        "    class Parsed:\n" + textwrap.indent(body, "        ") + "\n    return Parsed\n"
+    )
+    integration = _integration(tmp_path, source)
+
+    assert check_fetch(integration).status == "passed"
 
 
 @pytest.mark.parametrize(
