@@ -245,8 +245,8 @@ hiveup package [dir] [-o out.zip] [--skip-validate]
 
 - Runs `hiveup validate` first by default (fail = no package) — the .NET CLI didn't.
 - Vendors deps into a **temp dir** (not `<integration>/dependencies`, which the
-  .NET CLI created and deleted in-place) via
-  `pip install -r requirements.txt --platform manylinux2014_x86_64 --python-version 3.13 --only-binary=:all: --target <tmp>`.
+  .NET CLI created and deleted in-place) using pip with `--only-binary=:all:`,
+  targeting CPython 3.13, x86-64, glibc 2.34 (Amazon Linux 2023).
 - Zip contents: `.py` source files, `config.json`, the single validated `icon.*`,
   deliberate runtime assets under `assets/` or `fonts/`, and `dependencies/**`;
   unrelated files, hidden paths, symlinks, bytecode, ZIP files, and nested
@@ -260,9 +260,13 @@ hiveup package [dir] [-o out.zip] [--skip-validate]
 - Isolated tests stage the same deployment-source policy plus the root test tree,
   so runtime files available to tests match the resulting archive.
 
-The deployment packaging contract is CPython 3.13 and
-`manylinux2014_x86_64`. Any future runtime change requires a deliberate update
-to validation, packaging, and their documentation.
+The deployment packaging contract is CPython 3.13, x86-64, glibc 2.34
+(Amazon Linux 2023). Pip receives every compatible PEP 600 platform tag from
+`manylinux_2_34_x86_64` down to `manylinux_2_5_x86_64`, plus the legacy
+`manylinux2014_x86_64`, `manylinux2010_x86_64`, and `manylinux1_x86_64` aliases;
+a single `--platform` value does not cover all compatible glibc floors.
+Any future runtime change requires a deliberate update to validation,
+packaging, and their documentation.
 
 ### `hiveup auth [dir]`
 
@@ -437,8 +441,8 @@ policy decisions required before moving the floating Action tag.
 
 ## Open questions for the team
 
-1. Package/vendoring is a fixed current contract: CPython 3.13 and
-   `manylinux2014_x86_64`. Future runtime changes require a deliberate update.
+1. Package/vendoring is a fixed current contract: CPython 3.13, x86-64,
+   glibc 2.34 (Amazon Linux 2023). Future runtime changes require a deliberate update.
 2. Should tooling v2 (SDK 2.x) be the target, with SDK 3.0.0.dev0 pending? The implementation
    assumes yes: build against 2.x, keep checks version-aware via requirements pin.
 3. PyPI publication is deferred to
