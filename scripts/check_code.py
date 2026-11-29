@@ -288,9 +288,7 @@ def check_code(dirs: list[str], *, base_ref: str | None = None) -> int:
             for line in buf.getvalue().splitlines():
                 if line.strip():
                     print(f"   {line}")
-            print("   ❌ Fetch pattern issues found")
-            print()
-            print("   Fix: SDK 2.x returns FetchResponse — use response.data to access the body")
+            print("   ❌ Fetch pattern check failed")
             exit_code = max(exit_code, 1)
         else:
             print("   ✅ Fetch patterns OK")
