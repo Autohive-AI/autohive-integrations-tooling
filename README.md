@@ -263,7 +263,7 @@ either distribution.
 |-----------|--------------------|
 | Python running HiveUp | Python 3.13+ |
 | Integration SDK | SDK 2.x (`autohive-integrations-sdk~=2.0`) |
-| Deployment dependencies | CPython 3.13 wheels for `manylinux2014_x86_64` |
+| Deployment dependencies | CPython 3.13, x86-64, glibc 2.34 (Amazon Linux 2023) |
 | Integration icons | Exactly one regular, non-symlink PNG, JPG, or JPEG; exactly 512×512 |
 | Integration entry point | Root-level `.py` file with a valid, non-keyword identifier stem and `<module> = Integration.load(...)` |
 | Reserved runtime file | `main.py` may not be an integration entry point |
