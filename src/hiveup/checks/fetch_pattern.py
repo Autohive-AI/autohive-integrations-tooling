@@ -16,7 +16,7 @@ Checks performed:
     1. Validate requirements.txt with the shared SDK requirement parser
     2. Inspect deployment Python sources for recognizable SDK fetch calls
     3. Track simple aliases and assignments within separate scopes
-    4. If SDK >= 2.0: reject raw-body subscripts, .get(), dict/list type
+    4. If SDK >= 2.0: reject raw-body subscripts, .get(), dict/list/bytes/str type
        checks, and raw responses passed to SDK ActionResult(data=...)
 
 This is a bounded static check, not a type checker. Unknown clients and
@@ -48,7 +48,13 @@ class _FetchUsage(ast.NodeVisitor):
     """Track proven SDK values in source order, without inferring across calls."""
 
     def __init__(self):
-        self.bindings: dict[str, str] = {"dict": "body_type", "list": "body_type", "isinstance": "builtin_isinstance"}
+        self.bindings: dict[str, str] = {
+            "dict": "body_type",
+            "list": "body_type",
+            "bytes": "body_type",
+            "str": "body_type",
+            "isinstance": "builtin_isinstance",
+        }
         self.errors: list[str] = []
         self.class_outer: dict[str, str] | None = None
         self.deferred_annotations = False
@@ -494,7 +500,8 @@ class _FetchUsage(ast.NodeVisitor):
             # A handler may run after any partially executed try-body statement.
             self.bindings = handler_entry.copy()
             self.visit(handler)
-            outcomes.append(self.bindings)
+            if not isinstance(handler.body[-1], (ast.Return, ast.Raise)):
+                outcomes.append(self.bindings)  # Exiting handlers cannot reach the continuation.
             # except types execute in order; except* bodies can also run in sequence.
             for preceding in [handler] if isinstance(node, ast.TryStar) else [handler.type]:
                 if preceding is not None:

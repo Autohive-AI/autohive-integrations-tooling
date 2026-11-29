@@ -82,6 +82,10 @@ def test_focused_fetch_check_reports_unverifiable_sdk_requirements(tmp_path: Pat
         "response = await context.fetch(url)\nalias = response\nreturn alias.get('items')",
         "response = await context.fetch(url)\nreturn isinstance(response, (dict, list))",
         "response = await context.fetch(url)\nreturn isinstance(response, dict | list)",
+        "response = await context.fetch(url)\nreturn isinstance(response, bytes)",
+        "response = await context.fetch(url)\nreturn isinstance(response, str)",
+        "response = await context.fetch(url)\nreturn isinstance(response, (dict, str))",
+        "response = await context.fetch(url)\nreturn isinstance(response, bytes | str)",
         "response = await context.fetch(url)\nreturn ActionResult(data=response)",
         "return ActionResult(data=await context.fetch(url))",
         "return (await context.fetch(url))['items']",
@@ -979,6 +983,54 @@ def test_fetch_check_still_checks_deployed_helper_modules(tmp_path: Path) -> Non
     )
 
     assert check_fetch(integration).status == "failed"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "return isinstance(response, object)",
+        "return isinstance(response, (str, FetchResponse))",
+        "return isinstance(response, str | object)",
+        "return isinstance(response.data, bytes)",
+        "bytes = FetchResponse\nreturn isinstance(response, bytes)",
+        "str = FetchResponse\nreturn isinstance(response, str)",
+    ],
+)
+def test_fetch_check_preserves_valid_or_shadowed_body_type_checks(tmp_path: Path, body: str) -> None:
+    integration = _integration(
+        tmp_path,
+        "from autohive_integrations_sdk import FetchResponse\n"
+        "async def execute(context):\n"
+        "    response = await context.fetch(url)\n" + textwrap.indent(body, "    ") + "\n",
+    )
+
+    assert check_fetch(integration).status == "passed"
+
+
+@pytest.mark.parametrize(
+    ("handler", "status"),
+    [
+        ("return None", "failed"),
+        ("raise", "failed"),
+        ("raise RuntimeError('failed')", "failed"),
+        ("result = {'id': 17}", "passed"),
+        ("if enabled:\n    return None", "passed"),
+    ],
+)
+def test_fetch_check_excludes_only_terminating_handlers_from_continuation(
+    tmp_path: Path, handler: str, status: str
+) -> None:
+    integration = _integration(
+        tmp_path,
+        "async def execute(context, enabled):\n"
+        "    result = {'id': 42}\n"
+        "    try:\n"
+        "        result = await context.fetch(url)\n"
+        "    except Exception:\n" + textwrap.indent(handler, "        ") + "\n"
+        "    return result['id']\n",
+    )
+
+    assert check_fetch(integration).status == status
 
 
 @pytest.mark.parametrize(
