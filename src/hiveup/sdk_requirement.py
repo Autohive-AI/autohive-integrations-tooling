@@ -95,7 +95,7 @@ def read_sdk_requirement(requirements_path: Path) -> SdkRequirement:
 
         if not any(bound.operator in _PIN_OPERATORS for bound in bounds):
             raise SdkRequirementError(
-                "autohive-integrations-sdk must include a stable ~= or == pin; bounded ranges alone are not accepted. "
+                f"Unsupported SDK requirement '{requirement}': must include a stable ~= or == pin. "
                 f"Pin the SDK with ~={strongest.version_text} so the major version stays fixed"
             )
 

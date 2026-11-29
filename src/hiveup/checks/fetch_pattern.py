@@ -16,7 +16,7 @@ Checks performed:
     1. Validate requirements.txt with the shared SDK requirement parser
     2. Inspect deployment Python sources for recognizable SDK fetch calls
     3. Track simple aliases and assignments within separate scopes
-    4. If SDK >= 2.0: reject raw-body subscripts, .get(), dict/list type
+    4. If SDK >= 2.0: reject raw-body subscripts, .get(), dict/list/bytes/str type
        checks, and raw responses passed to SDK ActionResult(data=...)
 
 This is a bounded static check, not a type checker. Unknown clients and
@@ -48,7 +48,13 @@ class _FetchUsage(ast.NodeVisitor):
     """Track proven SDK values in source order, without inferring across calls."""
 
     def __init__(self):
-        self.bindings: dict[str, str] = {"dict": "body_type", "list": "body_type", "isinstance": "builtin_isinstance"}
+        self.bindings: dict[str, str] = {
+            "dict": "body_type",
+            "list": "body_type",
+            "bytes": "body_type",
+            "str": "body_type",
+            "isinstance": "builtin_isinstance",
+        }
         self.errors: list[str] = []
         self.class_outer: dict[str, str] | None = None
         self.deferred_annotations = False
@@ -494,7 +500,8 @@ class _FetchUsage(ast.NodeVisitor):
             # A handler may run after any partially executed try-body statement.
             self.bindings = handler_entry.copy()
             self.visit(handler)
-            outcomes.append(self.bindings)
+            if not isinstance(handler.body[-1], (ast.Return, ast.Raise)):
+                outcomes.append(self.bindings)  # Exiting handlers cannot reach the continuation.
             # except types execute in order; except* bodies can also run in sequence.
             for preceding in [handler] if isinstance(node, ast.TryStar) else [handler.type]:
                 if preceding is not None:
@@ -564,9 +571,9 @@ class _FetchUsage(ast.NodeVisitor):
 
     def visit_Subscript(self, node: ast.Subscript):
         if self._value_kind(node.value) == "response":
-            self.errors.append(
-                f"Line {node.lineno}: raw fetch response subscript — use response.data[...] with SDK 2.x"
-            )
+            receiver = ast.unparse(node.value)
+            body = ast.unparse(ast.Attribute(value=node.value, attr="data", ctx=ast.Load()))
+            self.errors.append(f"Line {node.lineno}: raw fetch response {receiver}[...] — use {body}[...] with SDK 2.x")
         self.generic_visit(node)
 
     def _is_body_type(self, node: ast.AST) -> bool:
@@ -583,8 +590,10 @@ class _FetchUsage(ast.NodeVisitor):
             and node.func.attr == "get"
             and self._value_kind(node.func.value) == "response"
         ):
+            receiver = ast.unparse(node.func.value)
+            body = ast.unparse(ast.Attribute(value=node.func.value, attr="data", ctx=ast.Load()))
             self.errors.append(
-                f"Line {node.lineno}: raw fetch response .get(...) — use response.data.get(...) with SDK 2.x"
+                f"Line {node.lineno}: raw fetch response {receiver}.get(...) — use {body}.get(...) with SDK 2.x"
             )
         self.visit(node.func)
         checked_response = False
@@ -599,15 +608,21 @@ class _FetchUsage(ast.NodeVisitor):
                 and checked_response
                 and self._is_body_type(argument)
             ):
+                receiver = ast.unparse(node.args[0])
+                body = ast.unparse(ast.Attribute(value=node.args[0], attr="data", ctx=ast.Load()))
                 self.errors.append(
-                    f"Line {node.lineno}: raw fetch response body type check — use isinstance(response.data, ...) with SDK 2.x"
+                    f"Line {node.lineno}: raw fetch response body type check on {receiver} — "
+                    f"use isinstance({body}, ...) with SDK 2.x"
                 )
         for keyword in node.keywords:
             kind = self._value_kind(keyword.value)
             self.visit(keyword.value)
             if callee == "ActionResult" and keyword.arg == "data" and kind == "response":
+                receiver = ast.unparse(keyword.value)
+                body = ast.unparse(ast.Attribute(value=keyword.value, attr="data", ctx=ast.Load()))
                 self.errors.append(
-                    f"Line {node.lineno}: ActionResult(data=...) receives a raw fetch response — pass response.data with SDK 2.x"
+                    f"Line {node.lineno}: ActionResult(data={receiver}) receives a raw fetch response — "
+                    f"pass {body} with SDK 2.x"
                 )
 
 
