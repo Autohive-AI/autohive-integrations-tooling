@@ -981,6 +981,53 @@ def test_fetch_check_still_checks_deployed_helper_modules(tmp_path: Path) -> Non
     assert check_fetch(integration).status == "failed"
 
 
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "first['items'], second['items']",
+        "first.get('items'), second.get('items')",
+        "isinstance(first, dict), isinstance(second, list)",
+        "ActionResult(data=first), ActionResult(data=second)",
+    ],
+)
+def test_fetch_diagnostics_identify_each_response_receiver(tmp_path: Path, expression: str) -> None:
+    integration = _integration(
+        tmp_path,
+        "from autohive_integrations_sdk import ActionResult\n"
+        "async def execute(context):\n"
+        "    first = await context.fetch(url)\n"
+        "    second = await context.fetch(url)\n"
+        f"    return {expression}\n",
+    )
+
+    result = check_fetch(integration)
+
+    assert result.status == "failed"
+    assert "first.data" in result.raw_output
+    assert "second.data" in result.raw_output
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "(await context.fetch(url))['items']",
+        "(await context.fetch(url)).get('items')",
+        "isinstance(await context.fetch(url), dict)",
+        "ActionResult(data=await context.fetch(url))",
+    ],
+)
+def test_fetch_diagnostics_parenthesize_awaited_response_fixes(tmp_path: Path, expression: str) -> None:
+    integration = _integration(
+        tmp_path,
+        f"from autohive_integrations_sdk import ActionResult\nasync def execute(context):\n    return {expression}\n",
+    )
+
+    result = check_fetch(integration)
+
+    assert result.status == "failed"
+    assert "(await context.fetch(url)).data" in result.raw_output
+
+
 @pytest.mark.parametrize("valid", [True, False])
 def test_local_and_compatibility_entry_points_agree_outside_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, valid: bool

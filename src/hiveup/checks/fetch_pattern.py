@@ -564,9 +564,9 @@ class _FetchUsage(ast.NodeVisitor):
 
     def visit_Subscript(self, node: ast.Subscript):
         if self._value_kind(node.value) == "response":
-            self.errors.append(
-                f"Line {node.lineno}: raw fetch response subscript — use response.data[...] with SDK 2.x"
-            )
+            receiver = ast.unparse(node.value)
+            body = ast.unparse(ast.Attribute(value=node.value, attr="data", ctx=ast.Load()))
+            self.errors.append(f"Line {node.lineno}: raw fetch response {receiver}[...] — use {body}[...] with SDK 2.x")
         self.generic_visit(node)
 
     def _is_body_type(self, node: ast.AST) -> bool:
@@ -583,8 +583,10 @@ class _FetchUsage(ast.NodeVisitor):
             and node.func.attr == "get"
             and self._value_kind(node.func.value) == "response"
         ):
+            receiver = ast.unparse(node.func.value)
+            body = ast.unparse(ast.Attribute(value=node.func.value, attr="data", ctx=ast.Load()))
             self.errors.append(
-                f"Line {node.lineno}: raw fetch response .get(...) — use response.data.get(...) with SDK 2.x"
+                f"Line {node.lineno}: raw fetch response {receiver}.get(...) — use {body}.get(...) with SDK 2.x"
             )
         self.visit(node.func)
         checked_response = False
@@ -599,15 +601,21 @@ class _FetchUsage(ast.NodeVisitor):
                 and checked_response
                 and self._is_body_type(argument)
             ):
+                receiver = ast.unparse(node.args[0])
+                body = ast.unparse(ast.Attribute(value=node.args[0], attr="data", ctx=ast.Load()))
                 self.errors.append(
-                    f"Line {node.lineno}: raw fetch response body type check — use isinstance(response.data, ...) with SDK 2.x"
+                    f"Line {node.lineno}: raw fetch response body type check on {receiver} — "
+                    f"use isinstance({body}, ...) with SDK 2.x"
                 )
         for keyword in node.keywords:
             kind = self._value_kind(keyword.value)
             self.visit(keyword.value)
             if callee == "ActionResult" and keyword.arg == "data" and kind == "response":
+                receiver = ast.unparse(keyword.value)
+                body = ast.unparse(ast.Attribute(value=keyword.value, attr="data", ctx=ast.Load()))
                 self.errors.append(
-                    f"Line {node.lineno}: ActionResult(data=...) receives a raw fetch response — pass response.data with SDK 2.x"
+                    f"Line {node.lineno}: ActionResult(data={receiver}) receives a raw fetch response — "
+                    f"pass {body} with SDK 2.x"
                 )
 
 
