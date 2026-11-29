@@ -147,7 +147,8 @@ When `post_comment` is enabled, the action posts a sticky comment on the PR with
 
 Test summaries share the compatibility runner's passed/failed and coverage
 parser, including branch-coverage totals. Passing tests show concise warning
-summaries; failing tests keep their full diagnostic output. Tables use displayed
+summaries, counting collapsed warning totals and source locations without
+mislabeling them as affected tests; failing tests keep their full diagnostic output. Tables use displayed
 Unicode width. Multi-integration README/version blocks identify their integration,
 and diagnostic backticks cannot close the surrounding Markdown fence.
 

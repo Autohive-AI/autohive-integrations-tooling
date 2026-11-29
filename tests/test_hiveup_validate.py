@@ -725,6 +725,33 @@ def test_unknown_warning_paths_do_not_collapse_distinct_sources() -> None:
     assert "/unknown/" not in output
 
 
+@pytest.mark.parametrize(
+    ("locations", "count"),
+    [
+        (["demo/tests/test_demo_unit.py: 12 warnings"], 12),
+        (["demo/tests/test_demo_unit.py: 10 warnings", "other.py: 1 warning"], 11),
+        (["conftest.py:7", "conftest.py:7"], 2),
+    ],
+)
+def test_markdown_counts_pytest_locations_without_inventing_affected_tests(locations: list[str], count: int) -> None:
+    raw = (
+        "=== warnings summary ===\n"
+        + "\n".join(locations)
+        + "\n  /tmp/demo/helper.py:5: UserWarning: repeated warning\n\n"
+        "conftest.py:9\n"
+        "  /tmp/demo/conftest.py:9: UserWarning: unrelated warning\n\n"
+        f"-- Docs: warnings\n1 passed, {count + 1} warnings in 0.01s"
+    )
+
+    report = ValidationReport([CheckResult("tests", "demo", "passed", raw_output=raw)])
+    output = render_markdown(report)
+
+    assert f"UserWarning — {count} occurrences" in output
+    assert output.count("UserWarning — 1 occurrence") == 1
+    assert "Affected tests:" not in output
+    assert report.exit_code() == 0
+
+
 @pytest.mark.parametrize("nodeid", ["demo/tests/test_demo_unit.py::test_warns", "demo/tests/test_demo_unit.py"])
 def test_markdown_keeps_both_regular_and_final_pytest_warning_sections(nodeid: str) -> None:
     raw = (

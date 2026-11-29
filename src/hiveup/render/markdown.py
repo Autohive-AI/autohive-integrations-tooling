@@ -269,20 +269,24 @@ def _pytest_warnings(output: str, integration: str) -> list[_WarningSummary]:
     source_pattern = re.compile(r"^\s+(.+?):(\d+): ([A-Za-z_][\w.]*Warning): (.+)$")
     grouped: dict[tuple[str, str, str], _WarningSummary] = {}
     affected_tests: list[str] = []
+    location_count = 0
     in_summary = False
     for line in lines:
         if re.match(r"^=+ warnings summary(?: \(final\))? =+$", line):
             in_summary = True
             affected_tests = []
+            location_count = 0
             continue
         if not in_summary:
             continue
         if line.startswith("-- Docs:") or re.match(r"^=+ .+ =+$", line):
             in_summary = False
             affected_tests = []
+            location_count = 0
             continue
         if not line.strip():
             affected_tests = []
+            location_count = 0
             continue
         source_match = source_pattern.match(line)
         if source_match:
@@ -291,12 +295,15 @@ def _pytest_warnings(output: str, integration: str) -> list[_WarningSummary]:
             message = source_match.group(4).strip()
             key = (category, message, f"{source_match.group(1)}:{source_match.group(2)}")
             warning = grouped.setdefault(key, _WarningSummary(category, message, source))
-            warning.occurrences += max(len(affected_tests), 1)
+            warning.occurrences += max(location_count, 1)
             for test in affected_tests:
                 if test not in warning.tests:
                     warning.tests.append(test)
-        elif line and not line[0].isspace() and not re.fullmatch(r".+:(?:\d+| \d+ warnings?)", line.strip()):
-            affected_tests.append(line.strip())
+        elif line and not line[0].isspace():
+            location = re.fullmatch(r".+:(?: (\d+) warnings?|\d+)", line.strip())
+            location_count += int(location.group(1) or 1) if location else 1
+            if location is None:
+                affected_tests.append(line.strip())
     return list(grouped.values())
 
 
