@@ -58,3 +58,27 @@ def test_run_tests_compatibility_script_works_outside_repo(tmp_path: Path) -> No
 
     assert result.returncode == 0, result.stderr
     assert "No integration directories found" in result.stdout
+
+
+def test_code_compatibility_script_preserves_requirement_error_without_body_fix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    integration = tmp_path / "demo"
+    integration.mkdir()
+    (integration / "demo.py").write_text("value = 1\n")
+    (integration / "config.json").write_text(
+        '{"name": "demo", "version": "1.0.0", "entry_point": "demo.py", "actions": {}}'
+    )
+    monkeypatch.setenv("PIP_NO_INDEX", "1")
+
+    result = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts/check_code.py"), str(integration)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    fetch_output = result.stdout.split("Checking fetch patterns...", 1)[1]
+    assert "Could not read requirements.txt" in fetch_output
+    assert "response.data" not in fetch_output

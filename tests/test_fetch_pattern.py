@@ -82,6 +82,10 @@ def test_focused_fetch_check_reports_unverifiable_sdk_requirements(tmp_path: Pat
         "response = await context.fetch(url)\nalias = response\nreturn alias.get('items')",
         "response = await context.fetch(url)\nreturn isinstance(response, (dict, list))",
         "response = await context.fetch(url)\nreturn isinstance(response, dict | list)",
+        "response = await context.fetch(url)\nreturn isinstance(response, bytes)",
+        "response = await context.fetch(url)\nreturn isinstance(response, str)",
+        "response = await context.fetch(url)\nreturn isinstance(response, (dict, str))",
+        "response = await context.fetch(url)\nreturn isinstance(response, bytes | str)",
         "response = await context.fetch(url)\nreturn ActionResult(data=response)",
         "return ActionResult(data=await context.fetch(url))",
         "return (await context.fetch(url))['items']",
@@ -979,6 +983,101 @@ def test_fetch_check_still_checks_deployed_helper_modules(tmp_path: Path) -> Non
     )
 
     assert check_fetch(integration).status == "failed"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "return isinstance(response, object)",
+        "return isinstance(response, (str, FetchResponse))",
+        "return isinstance(response, str | object)",
+        "return isinstance(response.data, bytes)",
+        "bytes = FetchResponse\nreturn isinstance(response, bytes)",
+        "str = FetchResponse\nreturn isinstance(response, str)",
+    ],
+)
+def test_fetch_check_preserves_valid_or_shadowed_body_type_checks(tmp_path: Path, body: str) -> None:
+    integration = _integration(
+        tmp_path,
+        "from autohive_integrations_sdk import FetchResponse\n"
+        "async def execute(context):\n"
+        "    response = await context.fetch(url)\n" + textwrap.indent(body, "    ") + "\n",
+    )
+
+    assert check_fetch(integration).status == "passed"
+
+
+@pytest.mark.parametrize(
+    ("handler", "status"),
+    [
+        ("return None", "failed"),
+        ("raise", "failed"),
+        ("raise RuntimeError('failed')", "failed"),
+        ("result = {'id': 17}", "passed"),
+        ("if enabled:\n    return None", "passed"),
+    ],
+)
+def test_fetch_check_excludes_only_terminating_handlers_from_continuation(
+    tmp_path: Path, handler: str, status: str
+) -> None:
+    integration = _integration(
+        tmp_path,
+        "async def execute(context, enabled):\n"
+        "    result = {'id': 42}\n"
+        "    try:\n"
+        "        result = await context.fetch(url)\n"
+        "    except Exception:\n" + textwrap.indent(handler, "        ") + "\n"
+        "    return result['id']\n",
+    )
+
+    assert check_fetch(integration).status == status
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "first['items'], second['items']",
+        "first.get('items'), second.get('items')",
+        "isinstance(first, dict), isinstance(second, list)",
+        "ActionResult(data=first), ActionResult(data=second)",
+    ],
+)
+def test_fetch_diagnostics_identify_each_response_receiver(tmp_path: Path, expression: str) -> None:
+    integration = _integration(
+        tmp_path,
+        "from autohive_integrations_sdk import ActionResult\n"
+        "async def execute(context):\n"
+        "    first = await context.fetch(url)\n"
+        "    second = await context.fetch(url)\n"
+        f"    return {expression}\n",
+    )
+
+    result = check_fetch(integration)
+
+    assert result.status == "failed"
+    assert "first.data" in result.raw_output
+    assert "second.data" in result.raw_output
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "(await context.fetch(url))['items']",
+        "(await context.fetch(url)).get('items')",
+        "isinstance(await context.fetch(url), dict)",
+        "ActionResult(data=await context.fetch(url))",
+    ],
+)
+def test_fetch_diagnostics_parenthesize_awaited_response_fixes(tmp_path: Path, expression: str) -> None:
+    integration = _integration(
+        tmp_path,
+        f"from autohive_integrations_sdk import ActionResult\nasync def execute(context):\n    return {expression}\n",
+    )
+
+    result = check_fetch(integration)
+
+    assert result.status == "failed"
+    assert "(await context.fetch(url)).data" in result.raw_output
 
 
 @pytest.mark.parametrize("valid", [True, False])
