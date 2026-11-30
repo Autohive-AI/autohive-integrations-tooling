@@ -500,10 +500,7 @@ class IntegrationValidator:
                         )
 
             for schema_name in ("input_schema", "output_schema"):
-                problems = file_union_problems(
-                    action_config.get(schema_name), schema_name, is_input=schema_name == "input_schema"
-                )
-                for problem in problems:
+                for problem in file_union_problems(action_config.get(schema_name), schema_name):
                     self.add_error(f"Action '{action_name}' {problem}")
 
             if "output_schema" not in action_config:
