@@ -141,6 +141,7 @@ For each action defined in `config.json`:
 | `description` present | Warning | What the action does |
 | `input_schema` present | Warning | JSON Schema for input |
 | No root-level `anyOf`, `oneOf`, or `allOf` in `input_schema` | Error | Claude rejects these tool schemas through both Anthropic and Amazon Bedrock |
+| No union where a name is a file in one branch and an object in another, unless the branches are told apart | Error | The platform can handle the object as a file |
 | `output_schema` present | Warning | JSON Schema for output |
 
 Root-level input-schema combinators fail validation for both new and existing
@@ -154,6 +155,74 @@ such as "provide an owner ID, email, or name", describe the accepted inputs in
 the schema and enforce the cross-field requirement in the action handler.
 Combinators nested inside property schemas and root-level combinators in
 `output_schema` remain allowed.
+
+#### A file in one branch of a union
+
+An action declares a file field with a reference to the SDK's file schema. A
+schema can put that reference in one branch of `anyOf` or `oneOf`, and an
+ordinary object under the same name in another branch:
+
+```json
+"oneOf": [
+  {
+    "properties": {
+      "kind": { "const": "upload" },
+      "doc": { "$ref": "https://cdn.autohive.com/schemas/sdk/file/v1.json" }
+    },
+    "required": ["kind", "doc"]
+  },
+  {
+    "properties": {
+      "kind": { "const": "record" },
+      "doc": { "type": "object", "properties": { "content": { "type": "string" } } }
+    },
+    "required": ["kind", "doc"]
+  }
+]
+```
+
+The platform does not validate a value against the schema. It decides which
+branches apply from a small set of keywords, and it reads an object that has a
+`name` as a file. Thus, it can handle an ordinary object as a file when nothing
+that it reads rules the file branch out. This check runs on `input_schema` and
+`output_schema`, for each union at any depth, and reports an error for a pair
+of branches when all of these are true:
+
+- One branch declares the file reference at a position: the branch itself, a
+  property, the items of an array, or a position deeper in those. A reference
+  in `allOf`, in a nested union, or behind a reference into the same schema is
+  found.
+- The other branch declares the same name, and an object that is not a file
+  can be at that position. Its schema there is not the file reference and an
+  object can satisfy it, or the branch leaves the position open, for example
+  with an array that has no `items`. A position that can only be a string, a
+  number, a boolean, an array or null is not reported. Thus, "a file or null"
+  and "a file or a string" are accepted. A branch that does not declare the
+  name at all is not reported.
+- No property tells the two branches apart.
+
+A property tells two branches apart when:
+
+- it is a property of each branch itself, not of an object deeper in the branch,
+- it is in `required` in at least one of the two branches, or in the `required`
+  beside the union, and
+- each branch limits it with `const` or `enum`, and the two branches have no
+  value in common. In `input_schema`, text that reads as a number or a boolean
+  is the same value as that number or boolean.
+
+The example above is accepted, because `kind` is required and has a different
+constant in each branch. Other keywords, such as `type`, `pattern`, `format` or
+`not`, do not tell branches apart for this check. `required` alone does not,
+because a value can have the properties of both branches. The check is stricter
+than the platform, which can also use `type`, `required` and a constant deeper
+in a branch when it has the value. The check has only the schema, so it accepts
+only what is safe for every value.
+
+To correct the error, give each branch a required property with a different
+`const` or `enum` value, or put the file and the object under different
+property names. Where the file and the object are the two branches of one
+union, for example `"anyOf": [<file reference>, {"type": "object"}]`, only
+different property names correct it.
 
 ### 4. \_\_init\_\_.py Minimality (`_check_init_py`)
 
