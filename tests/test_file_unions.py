@@ -292,6 +292,7 @@ def test_a_local_reference_is_followed_the_way_the_platform_follows_it(reference
         "#/definitions/list/allOf/-1",
         "#/definitions/list/allOf/+0",
         "#/definitions/list/allOf/x",
+        "#/definitions/list/allOf/٠",
         "#/definitions/list/allOf/",
         "#/definitions/upload/0",
         "#upload",
@@ -307,16 +308,36 @@ def test_a_reference_that_the_platform_does_not_follow_holds_no_file(reference: 
     assert problems(schema) == []
 
 
+@pytest.mark.parametrize(
+    ("holder", "reference"),
+    [
+        pytest.param("shared", "#/shared/source", id="outside the schema keywords"),
+        pytest.param("definitions", "#/definitions/group/source", id="one level below definitions"),
+    ],
+)
+def test_a_union_that_only_a_reference_reaches_is_checked(holder: str, reference: str) -> None:
+    union = {"oneOf": [{"type": "object", "properties": {"doc": FILE_REF}}, RECORD]}
+    target = {"source": union} if holder == "shared" else {"group": {"source": union}}
+    schema = {holder: target, "properties": {"source": {"$ref": reference}, "again": {"$ref": reference}}}
+
+    found = problems(schema)
+
+    assert len(found) == 1
+    assert found[0].startswith("output_schema.properties.source.oneOf holds a file reference")
+
+
 def test_each_union_is_reported_once_with_its_own_path() -> None:
-    union = {"anyOf": [FILE_REF, RECORD]}
+    def union() -> dict:
+        return {"anyOf": [FILE_REF, RECORD]}
+
     schema = {
         "type": "object",
-        "definitions": {"entry": {"type": "object", "properties": {"doc": union}}},
+        "definitions": {"entry": {"type": "object", "properties": {"doc": union()}}},
         "properties": {
-            "rows": {"type": "array", "items": {"type": "object", "properties": {"doc": union}}},
+            "rows": {"type": "array", "items": {"type": "object", "properties": {"doc": union()}}},
             "entry": {"$ref": "#/definitions/entry"},
             "nested": {"oneOf": [{"properties": {"doc": {"anyOf": [FILE_REF, NULL]}}}, NULL]},
-            "all": {"allOf": [union]},
+            "all": {"allOf": [union()]},
         },
     }
 

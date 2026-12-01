@@ -149,9 +149,19 @@ def file_union_problems(schema: object, path: str) -> list[str]:
         return []
 
     problems: list[str] = []
+    visited: set[int] = set()
     pending: list[tuple[dict, str]] = [(schema, path)]
-    while pending:
-        current, current_path = pending.pop()
+    # The targets of local references. They are visited last, so a schema that the keywords reach
+    # keeps its own path, and a schema that only a reference reaches gets the path of that reference.
+    referenced: list[tuple[dict, str]] = []
+    while pending or referenced:
+        current, current_path = pending.pop() if pending else referenced.pop(0)
+        if id(current) in visited:
+            continue
+        visited.add(id(current))
+        target = _resolve(current, schema)
+        if target is not current and isinstance(target, dict):
+            referenced.append((target, current_path))
         for keyword in _UNION_KEYWORDS:
             branches = current.get(keyword)
             if isinstance(branches, list):
