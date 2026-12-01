@@ -16,6 +16,7 @@ No integration needs more than this now. Make the rule wider when one does.
 from __future__ import annotations
 
 from typing import Iterator
+from urllib.parse import unquote
 
 # The reference that declares a file field.
 FILE_SCHEMA_ID = "https://cdn.autohive.com/schemas/sdk/file/v1.json"
@@ -61,21 +62,29 @@ def _subschemas(schema: dict) -> Iterator[tuple[object, str]]:
 
 
 def _resolve(schema: object, root: dict) -> object:
-    """Follow references into the same schema. A reference that cannot be followed is kept."""
+    """Follow references into the same schema. A reference that cannot be followed is kept.
+
+    A reference is followed the same way the platform follows it: ``#`` is the root, and ``#/a/0``
+    is a JSON pointer whose parts are the names of object members or the positions of array items.
+    """
     followed: set[str] = set()
     while isinstance(schema, dict):
         reference = schema.get("$ref")
-        if not isinstance(reference, str) or reference in followed:
+        if not isinstance(reference, str) or reference in followed or not reference.startswith("#"):
             break
-        if reference != "#" and not reference.startswith("#/"):
+        pointer = unquote(reference[1:])
+        if pointer and not pointer.startswith("/"):
             break
         followed.add(reference)
         target: object = root
-        for token in reference[2:].split("/") if reference != "#" else []:
+        for token in pointer[1:].split("/") if pointer else []:
             token = token.replace("~1", "/").replace("~0", "~")
-            if not isinstance(target, dict) or token not in target:
+            if isinstance(target, dict) and token in target:
+                target = target[token]
+            elif isinstance(target, list) and token.isascii() and token.isdigit() and int(token) < len(target):
+                target = target[int(token)]
+            else:
                 return schema
-            target = target[token]
         schema = target
     return schema
 

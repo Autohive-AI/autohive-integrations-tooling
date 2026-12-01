@@ -228,6 +228,85 @@ def test_a_file_behind_a_local_reference_in_a_branch_is_an_error() -> None:
     assert "Branch 0 is not one of those." in found[0]
 
 
+def test_a_file_behind_a_reference_to_an_array_member_is_an_error() -> None:
+    def kind(pattern: str) -> dict:
+        return {"type": "string", "pattern": pattern}
+
+    upload = {
+        "required": ["kind", "doc"],
+        "properties": {"kind": kind("^upload$"), "doc": {"type": "object", "additionalProperties": FILE_REF}},
+    }
+    record = {
+        "required": ["kind", "doc"],
+        "properties": {"kind": kind("^record$"), "doc": {"type": "object", "additionalProperties": RECORD}},
+    }
+    schema = {
+        "type": "object",
+        "definitions": {"upload": {"allOf": [upload]}},
+        "properties": {"source": {"oneOf": [{"$ref": "#/definitions/upload/allOf/0"}, record]}},
+    }
+
+    found = problems(schema)
+
+    assert len(found) == 1
+    assert found[0].startswith("output_schema.properties.source.oneOf holds a file reference")
+    assert "Branches 0 and 1 are not one of those." in found[0]
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "#/definitions/upload",
+        "#/definitions/list/allOf/0",
+        "#/definitions/list/allOf/00",
+        "#/definitions/with~1slash",
+        "#/definitions/with~0tilde",
+        "#/definitions/with%20space",
+        "#%2Fdefinitions%2Fupload",
+    ],
+)
+def test_a_local_reference_is_followed_the_way_the_platform_follows_it(reference: str) -> None:
+    upload = {"type": "object", "properties": {"doc": FILE_REF}}
+    schema = {
+        "definitions": {
+            "upload": upload,
+            "list": {"allOf": [upload]},
+            "with/slash": upload,
+            "with~tilde": upload,
+            "with space": upload,
+        },
+        "anyOf": [{"$ref": reference}, NULL],
+    }
+
+    found = problems(schema)
+
+    assert len(found) == 1
+    assert "Branch 0 is not one of those." in found[0]
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "#/definitions/missing",
+        "#/definitions/list/allOf/1",
+        "#/definitions/list/allOf/-1",
+        "#/definitions/list/allOf/+0",
+        "#/definitions/list/allOf/x",
+        "#/definitions/list/allOf/",
+        "#/definitions/upload/0",
+        "#upload",
+    ],
+)
+def test_a_reference_that_the_platform_does_not_follow_holds_no_file(reference: str) -> None:
+    upload = {"type": "object", "properties": {"doc": FILE_REF}}
+    schema = {
+        "definitions": {"upload": upload, "list": {"allOf": [upload]}},
+        "properties": {"doc": {"anyOf": [{"$ref": reference}, NULL]}},
+    }
+
+    assert problems(schema) == []
+
+
 def test_each_union_is_reported_once_with_its_own_path() -> None:
     union = {"anyOf": [FILE_REF, RECORD]}
     schema = {
