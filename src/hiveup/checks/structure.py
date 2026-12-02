@@ -36,6 +36,7 @@ from typing import Dict, List
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
+from hiveup.checks.file_unions import file_union_problems
 from hiveup.core.deployment import is_excluded_development_path
 from hiveup.core.discovery import is_ignored_top_level_dir
 from hiveup.sdk_requirement import (
@@ -497,6 +498,10 @@ class IntegrationValidator:
                             "validate cross-field requirements in the action handler. "
                             "Combinators inside property schemas are allowed."
                         )
+
+            for schema_name in ("input_schema", "output_schema"):
+                for problem in file_union_problems(action_config.get(schema_name), schema_name):
+                    self.add_error(f"Action '{action_name}' {problem}")
 
             if "output_schema" not in action_config:
                 self.add_warning(f"Action '{action_name}' missing 'output_schema'")

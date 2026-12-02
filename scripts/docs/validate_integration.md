@@ -141,6 +141,7 @@ For each action defined in `config.json`:
 | `description` present | Warning | What the action does |
 | `input_schema` present | Warning | JSON Schema for input |
 | No root-level `anyOf`, `oneOf`, or `allOf` in `input_schema` | Error | Claude rejects these tool schemas through both Anthropic and Amazon Bedrock |
+| A file reference in `anyOf` or `oneOf` only as "a file or null" or "a file or a string" | Error | In another union, the platform can handle an ordinary value as a file |
 | `output_schema` present | Warning | JSON Schema for output |
 
 Root-level input-schema combinators fail validation for both new and existing
@@ -154,6 +155,48 @@ such as "provide an owner ID, email, or name", describe the accepted inputs in
 the schema and enforce the cross-field requirement in the action handler.
 Combinators nested inside property schemas and root-level combinators in
 `output_schema` remain allowed.
+
+#### A file reference in a union
+
+An action declares a file field with a reference to the SDK's file schema. The
+platform does not validate a value against the schema: it reads a value as a
+file from its form. In `anyOf` or `oneOf`, it can thus handle an ordinary value
+as a file when a branch that does not apply declares a file at the same
+position.
+
+So a file reference can be in a union in one way only: as a branch that is the
+reference itself, where each other branch is `{"type": "null"}` or
+`{"type": "string"}`:
+
+```json
+"invoice": {
+  "anyOf": [
+    { "$ref": "https://cdn.autohive.com/schemas/sdk/file/v1.json" },
+    { "type": "null" }
+  ]
+}
+```
+
+This check runs on `input_schema` and `output_schema`, for each `anyOf` and
+`oneOf` at any depth. A union that holds a file reference in another way is an
+error. Examples:
+
+- A branch that is an object with a file property, also when a constant tells
+  the branches apart.
+- A branch that is an array of files, or an object whose other property values
+  are files.
+- A file reference beside a branch that is an object, a number, or a schema
+  with no `type`.
+
+A file reference that is not in a union is not affected, and neither is a union
+that holds no file reference. A file reference in `allOf` is accepted.
+
+To correct the error, declare the file outside the union. For example, use two
+optional properties in place of a union of two objects, and state in each
+description when the property applies.
+
+No integration needs a file in another kind of union now. The rule will be made
+wider when one does.
 
 ### 4. \_\_init\_\_.py Minimality (`_check_init_py`)
 
