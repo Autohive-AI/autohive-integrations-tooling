@@ -419,6 +419,60 @@ jobs:
             done
           done
 
+          # Verify capture from an installed wheel, without HiveUp in the child environment.
+          "$ENV_DIR/bin/hiveup" create wheel-capture
+          cat > wheel-capture/tests/test_capture_unit.py <<'PY'
+          import importlib.util
+          import logging
+          import warnings
+
+          import pytest
+
+          pytestmark = pytest.mark.unit
+
+          def test_standalone_capture():
+              assert importlib.util.find_spec("hiveup") is None
+              logging.warning("installed-wheel live diagnostic")
+              warnings.warn("installed-wheel capture warning", UserWarning)
+          PY
+          "$ENV_DIR/bin/hiveup" test wheel-capture --json > captured-tests.json
+          "$ENV_DIR/bin/python" - <<'PY'
+          import json
+          from pathlib import Path
+
+          result = json.loads(Path("captured-tests.json").read_text())["results"][0]
+          assert result["status"] == "passed"
+          assert result["test_results"]["counts"] == {"passed": 2}
+          assert result["test_results"]["raw_output_required"] is False
+          assert any(w["message"] == "installed-wheel capture warning" for w in result["test_results"]["warnings"])
+          assert "installed-wheel capture warning" in result["raw_output"]
+          PY
+          PYTEST_ADDOPTS='--log-cli-level=WARNING' "$ENV_DIR/bin/hiveup" test wheel-capture > live-tests.txt
+          grep -Fq 'installed-wheel live diagnostic' live-tests.txt
+          PYTEST_ADDOPTS='--fixtures-per-test' "$ENV_DIR/bin/hiveup" test wheel-capture > fixture-tests.txt
+          grep -Fq 'released_sdk_without_network' fixture-tests.txt
+          cat >> wheel-capture/tests/conftest.py <<'PY'
+
+          from pathlib import Path
+
+          @pytest.hookimpl(wrapper=True, tryfirst=True)
+          def pytest_cmdline_main(config):
+              result = yield
+              Path(config.getoption("--hiveup-report")).write_text("{truncated")
+              return result
+          PY
+          "$ENV_DIR/bin/hiveup" test wheel-capture --json > fallback-tests.json
+          "$ENV_DIR/bin/python" - <<'PY'
+          import json
+          from pathlib import Path
+
+          result = json.loads(Path("fallback-tests.json").read_text())["results"][0]
+          assert result["status"] == "passed"
+          assert "test_results" not in result
+          assert "installed-wheel capture warning" in result["raw_output"]
+          assert any("original output follows" in m["message"] for m in result["messages"])
+          PY
+
           "$ENV_DIR/bin/hiveup" auth wheel-create-none --auth-type custom
           "$ENV_DIR/bin/hiveup" auth wheel-create-none --auth-type none
           "$ENV_DIR/bin/hiveup" package wheel-create-none

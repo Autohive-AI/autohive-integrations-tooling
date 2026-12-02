@@ -468,10 +468,11 @@ def test_integration_tests_run_with_isolated_interpreter(tmp_path: Path, monkeyp
     monkeypatch.setattr(test_checks, "_stage_sdk_config", lambda *args: None)
     monkeypatch.setattr(test_checks.subprocess, "run", run)
 
-    exit_code, output = test_checks.run_integration_tests(integration, [test_file])
+    exit_code, output, report = test_checks.run_integration_tests(integration, [test_file])
 
     assert exit_code == 0
     assert output == "1 passed\n"
+    assert report is None
     assert prepared == [(integration, True)]
     assert commands[0][0][0:3] == [str(isolated_python), "-m", "pytest"]
     assert ["--override-ini", "markers=unit: isolated integration unit test"] == commands[0][0][9:11]
@@ -510,11 +511,13 @@ def test_integration_test_coverage_excludes_test_files(tmp_path: Path, monkeypat
     isolated = environment.IntegrationEnvironment(tmp_path / "cache", Path(sys.executable), "key", created=False)
     monkeypatch.setattr(test_checks, "_stage_sdk_config", lambda *args: None)
 
-    exit_code, output = test_checks._run_integration_tests(isolated, integration, [test_file])
+    exit_code, output, report = test_checks._run_integration_tests(isolated, integration, [test_file])
 
     assert exit_code == 0, output
     assert "demo.py" in output
     assert "test_demo_unit.py" not in output
+    assert report is not None
+    assert report["counts"] == {"passed": 1}
 
 
 def test_integration_tests_stage_config_where_installed_sdk_expects_it(tmp_path: Path, monkeypatch) -> None:
@@ -573,11 +576,12 @@ def test_integration_tests_do_not_collect_hyphenated_root_as_package(tmp_path: P
     isolated = environment.IntegrationEnvironment(tmp_path / "cache", Path(sys.executable), "key", created=False)
     monkeypatch.setattr(test_checks, "_stage_sdk_config", lambda *args: None)
 
-    exit_code, output = test_checks._run_integration_tests(isolated, integration, [test_file])
+    exit_code, output, report = test_checks._run_integration_tests(isolated, integration, [test_file])
 
     assert exit_code == 0, output
     assert "1 passed" in output
     assert (integration / "__init__.py").is_file()
+    assert report is not None
 
 
 def test_integration_tests_stage_resolved_relative_paths(tmp_path: Path, monkeypatch) -> None:

@@ -26,6 +26,7 @@ class CheckResult:
     messages: list[CheckMessage] = field(default_factory=list)
     duration_s: float = 0.0
     raw_output: str = ""
+    test_results: dict | None = None
 
 
 @dataclass
@@ -44,7 +45,13 @@ class ValidationReport:
         return 0
 
     def to_dict(self) -> dict:
-        return {"results": [asdict(result) for result in self.results], "exit_code": self.exit_code()}
+        results = []
+        for result in self.results:
+            value = asdict(result)
+            if result.test_results is None:
+                del value["test_results"]
+            results.append(value)
+        return {"results": results, "exit_code": self.exit_code()}
 
     def by_integration(self) -> dict[str, list[CheckResult]]:
         grouped: dict[str, list[CheckResult]] = {}

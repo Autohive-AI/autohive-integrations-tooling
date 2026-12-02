@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from hiveup.core.results import CheckResult, ValidationReport
-from hiveup.render.text import bandit_warnings, format_table, raw_output_without_messages
+from hiveup.render.text import bandit_warnings, format_table, raw_output_without_messages, test_details
 
 STATUS_ICON = {
     "passed": "✅",
@@ -26,7 +26,9 @@ def render_report(report: ValidationReport) -> None:
     details = [
         result
         for result in report.results
-        if result.messages or (result.check == "security" and bandit_warnings(result))
+        if result.messages
+        or result.test_results is not None
+        or (result.check == "security" and bandit_warnings(result))
     ]
     if details:
         print("\nDetails")
@@ -62,7 +64,10 @@ def _render_table(results: list[CheckResult]) -> None:
 
 
 def _render_result_details(result: CheckResult) -> None:
-    print(f"\n{STATUS_ICON[result.status]} {result.integration} / {result.check}")
+    if result.check == "tests" and result.test_results is not None:
+        print(f"\n{test_details(result)}")
+    else:
+        print(f"\n{STATUS_ICON[result.status]} {result.integration} / {result.check}")
     for message in result.messages:
         prefix = "❌" if message.severity == "error" else "⚠️" if message.severity == "warning" else "ℹ️"
         location = ""
@@ -78,7 +83,8 @@ def _render_result_details(result: CheckResult) -> None:
         for warning in bandit_warnings(result):
             print(f"  ⚠️ {warning}")
     output = raw_output_without_messages(result)
-    if result.status in {"failed", "error"} and output:
+    fallback = result.check == "tests" and result.test_results is None
+    if (result.status in {"failed", "error"} or fallback) and output:
         print("  Output:")
         for line in output.splitlines():
             print(f"    {line}")

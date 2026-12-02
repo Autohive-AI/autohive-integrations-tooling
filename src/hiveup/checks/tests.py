@@ -22,18 +22,22 @@ Examples:
     python scripts/run_tests.py
 """
 
+import importlib.resources
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from hiveup.core.deployment import is_deployment_source, is_excluded_development_path
 from hiveup.core.discovery import is_ignored_top_level_dir
 from hiveup.core.environment import EnvironmentBuildError, IntegrationEnvironment, prepare_environment
-from hiveup.render.text import ANSI_ESCAPE, format_table
+from hiveup.core.results import CheckResult
+from hiveup.render.text import ANSI_ESCAPE, format_table, test_details
 
 # Fix Windows console encoding for unicode characters
 if sys.platform == "win32":
@@ -71,7 +75,7 @@ def get_integration_dirs(args: list[str]) -> list[Path]:
     )
 
 
-def run_integration_tests(integration_dir: Path, test_files: list[Path]) -> tuple[int, str]:
+def run_integration_tests(integration_dir: Path, test_files: list[Path]) -> tuple[int, str, dict | None]:
     """Run pytest in an integration's isolated environment."""
     environment = prepare_environment(integration_dir, include_test_tools=True)
     return _run_integration_tests(environment, integration_dir, test_files)
@@ -81,7 +85,7 @@ def _run_integration_tests(
     environment: IntegrationEnvironment,
     integration_dir: Path,
     test_files: list[Path],
-) -> tuple[int, str]:
+) -> tuple[int, str, dict | None]:
     integration_dir = integration_dir.resolve()
     test_files = [test_file.resolve() for test_file in test_files]
     _stage_sdk_config(environment, integration_dir)
@@ -125,7 +129,10 @@ def _execute_tests(
     environment: IntegrationEnvironment,
     integration_dir: Path,
     test_files: list[Path],
-) -> tuple[int, str]:
+) -> tuple[int, str, dict | None]:
+    plugin = importlib.resources.files("hiveup").joinpath("_pytest_capture.py")
+    (integration_dir.parent / "_hiveup_pytest_capture.py").write_bytes(plugin.read_bytes())
+    report_path = integration_dir.parent / ".hiveup-pytest.json"
     coverage_config = integration_dir.parent / ".hiveup-coveragerc"
     coverage_config.write_text(
         "[run]\nomit =\n    */test/*\n    */tests/*\n",
@@ -148,6 +155,10 @@ def _execute_tests(
         "--cov-config",
         str(coverage_config),
         "--cov-report=term-missing:skip-covered",
+        "-p",
+        "_hiveup_pytest_capture",
+        "--hiveup-report",
+        str(report_path),
         *[str(f) for f in test_files],
     ]
 
@@ -162,7 +173,60 @@ def _execute_tests(
         capture_output=True,
         text=True,
     )
-    return result.returncode, result.stdout + result.stderr
+    report = _read_test_results(report_path, result.returncode)
+    # A write failure selects fallback even if the path still contains valid JSON.
+    if any(line.startswith("HiveUp structured pytest capture unavailable:") for line in result.stderr.splitlines()):
+        report = None
+    if report is not None:
+        # Plugins can write diagnostics outside pytest's warning capture hooks.
+        report["stderr"] = result.stderr
+    return result.returncode, result.stdout + result.stderr, report
+
+
+def _read_test_results(path: Path, exit_code: int) -> dict | None:
+    """Accept a complete capture from this process, otherwise retain the raw-output path."""
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            not isinstance(report, dict)
+            or type(report["schema_version"]) is not int
+            or report["schema_version"] != 1
+            or report["complete"] is not True
+            or type(report["exit_code"]) is not int
+            or report["exit_code"] != exit_code
+            # Internal errors can prevent other events from reaching capture.
+            or exit_code == 3
+            or type(report["raw_output_required"]) is not bool
+            or any(type(report[key]) is not int or report[key] < 0 for key in ("collected", "deselected"))
+            or not isinstance(report["outcomes"], list)
+            or not isinstance(report["warnings"], list)
+            or not isinstance(report["counts"], dict)
+        ):
+            return None
+        for item in report["outcomes"]:
+            if (
+                not isinstance(item, dict)
+                or not isinstance(item["nodeid"], str)
+                or item["phase"] not in {"setup", "call", "teardown", "collect"}
+                or item["outcome"] not in {"passed", "failed", "error", "skipped", "xfailed", "xpassed"}
+                or type(item["subtest"]) is not bool
+            ):
+                return None
+        counts = Counter(item["outcome"] for item in report["outcomes"] if not item["subtest"])
+        if report["counts"] != dict(counts) or any(type(value) is not int for value in report["counts"].values()):
+            return None
+        for warning in report["warnings"]:
+            if (
+                not isinstance(warning, dict)
+                or any(not isinstance(warning[key], str) for key in ("category", "message", "filename", "nodeid"))
+                or type(warning["lineno"]) is not int
+                or warning["lineno"] < 0
+                or warning["when"] not in {"config", "collect", "runtest"}
+            ):
+                return None
+        return report
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError, RecursionError):
+        return None
 
 
 def _stage_sdk_config(environment: IntegrationEnvironment, integration_dir: Path) -> None:
@@ -268,17 +332,36 @@ def main() -> int:
     # Run each integration separately with its own dependencies
     rows = []
     failed_outputs = {}
+    details = []
 
     for d, test_files in testable:
         try:
-            exit_code, output = run_integration_tests(d, test_files)
+            exit_code, output, report = run_integration_tests(d, test_files)
         except EnvironmentBuildError as exc:
             rows.append((d.name, "n/a", "n/a", "❌ Environment failed", "fail"))
             failed_outputs[d.name] = str(exc)
             continue
         passed, failed, coverage = parse_results(output)
+        if report is not None:
+            passed, failed = report["counts"].get("passed", 0), report["counts"].get("failed", 0)
+            details.append(
+                test_details(
+                    CheckResult(
+                        "tests",
+                        d.name,
+                        "passed" if exit_code == 0 else "failed",
+                        raw_output=output,
+                        test_results=report,
+                    )
+                )
+            )
+        else:
+            details.append(
+                f"{d.name} — structured pytest capture unavailable; original output retained."
+                + (f"\n{output}" if exit_code == 0 else "")
+            )
         total = passed + failed
-        tests_str = f"{passed}/{total}"
+        tests_str = f"{passed}/{total}" if total else "n/a"
 
         if exit_code == 0:
             rows.append((d.name, tests_str, coverage, "✅ Passed", "pass"))
@@ -287,6 +370,8 @@ def main() -> int:
             failed_outputs[d.name] = output
 
     print_table(rows, failed_outputs)
+    if details:
+        print("\n\n".join(details))
 
     any_failed = any(r[4] == "fail" for r in rows)
     if any_failed:
