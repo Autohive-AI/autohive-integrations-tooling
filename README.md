@@ -136,7 +136,7 @@ jobs:
 | `version_result` | `success`, `failure`, or `skipped` |
 | `structure_output` | Full output of the structure check |
 | `code_output` | Full output of the code check |
-| `tests_output` | Full output of the test runner |
+| `tests_output` | Test summary and warning groups; original output for failures, capture fallback, or extra diagnostics |
 | `readme_output` | Full output of the README check |
 | `version_output` | Full output of the version check |
 | `comment_path` | Path to the rendered Markdown PR comment body, useful for fork-safe comment posting from a separate workflow |
@@ -145,12 +145,13 @@ jobs:
 
 When `post_comment` is enabled, the action posts a sticky comment on the PR with a summary table showing ✅ Passed, ⚠️ Passed with warnings, or ❌ Failed for each check, along with expandable full output.
 
-Test summaries share the compatibility runner's passed/failed and coverage
-parser, including branch-coverage totals. Passing tests show concise warning
-summaries, counting collapsed warning totals and source locations without
-mislabeling them as affected tests; failing tests keep their full diagnostic output. Tables use displayed
-Unicode width. Multi-integration README/version blocks identify their integration,
-and diagnostic backticks cannot close the surrounding Markdown fence.
+Test summaries use captured pytest outcomes and retain the compatibility runner's
+coverage parser, including branch-coverage totals. Passing tests show grouped
+warnings with separate occurrence and affected-test counts; failing tests keep
+their full diagnostic output. Invalid capture falls back to the original pytest
+output. Tables use displayed Unicode width. Multi-integration README/version
+blocks identify their integration, and diagnostic backticks cannot close the
+surrounding Markdown fence.
 
 Markdown, console failure details, and Action outputs compare structured/raw
 diagnostics after removing ANSI colors and surrounding whitespace. Distinct
@@ -467,7 +468,29 @@ hiveup test
 
 Integrations without `test_*_unit.py` files are skipped with a warning.
 
-> **Note:** This script only runs unit tests. Integration tests (`test_*_integration.py`) require real API credentials and are run locally by developers — never in CI. See the integrations repo's `CONTRIBUTING.md` for details.
+HiveUp captures pytest outcomes and warnings with a standalone plugin loaded in
+the temporary test workspace. Local output, GitHub Action outputs, and the PR
+comment use the same captured data. Equivalent warnings are grouped by category,
+message, source file, and line, with separate occurrence and affected-test counts.
+Warnings remain non-failing unless pytest is configured to fail on them.
+
+Pytest failure diagnostics and coverage remain available. If structured capture
+is unavailable or invalid, or pytest reports an internal error, HiveUp shows the
+original pytest output without rerunning the tests. Explicit live/tee output,
+extra diagnostic views, custom terminal summaries, and early-exit reasons retain
+the original output too. Diagnostics written directly to stderr outside pytest's
+warning hooks remain visible. No integration dependency or `conftest.py` change
+is needed.
+
+`hiveup test --json` includes an additive `test_results` object when capture
+succeeds; the existing `raw_output` always retains the original captured output.
+See [structured test results](scripts/docs/run_tests.md#structured-test-results)
+for the fields and outcome-counting rules.
+
+> **Note:** HiveUp runs only unit tests. Live integration tests
+> (`test_*_integration.py`) require credentials and a separate developer or
+> authorized live-test runner. This reporting feature does not change TeamCity's
+> live-test runner or create a native CI test dashboard.
 
 The test infrastructure (`pyproject.toml`, `conftest.py`, `requirements-test.txt`) lives in the integrations repo — see its `CONTRIBUTING.md` for how to write and run tests locally.
 

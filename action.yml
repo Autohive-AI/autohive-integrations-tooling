@@ -59,7 +59,7 @@ outputs:
     description: Full output of the version check
     value: ${{ steps.ci.outputs.version_output }}
   tests_output:
-    description: Full output of the test runner
+    description: Test summary and warning groups, retaining original output for failures, capture fallback, or extra diagnostics
     value: ${{ steps.ci.outputs.tests_output }}
   comment_path:
     description: >

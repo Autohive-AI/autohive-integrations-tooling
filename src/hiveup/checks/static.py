@@ -231,7 +231,7 @@ def check_tests(path: Path) -> CheckResult:
         )
 
     try:
-        exit_code, output = run_integration_tests(path, test_files)
+        exit_code, output, test_results = run_integration_tests(path, test_files)
     except EnvironmentBuildError as exc:
         environment_error = str(exc)
         return _result(
@@ -249,17 +249,18 @@ def check_tests(path: Path) -> CheckResult:
             raw_output=environment_error,
         )
 
-    if exit_code == 0:
-        return _result("tests", path, "passed", [], start, raw_output=output)
-
-    return _result(
+    result = _result(
         "tests",
         path,
-        "failed",
-        [CheckMessage("error", "Unit tests failed", fix_hint="Run: hiveup test <dir>")],
+        "passed" if exit_code == 0 else "failed",
+        [] if exit_code == 0 else [CheckMessage("error", "Unit tests failed", fix_hint="Run: hiveup test <dir>")],
         start,
         raw_output=output,
     )
+    result.test_results = test_results
+    if test_results is None:
+        result.messages.append(CheckMessage("info", "Structured pytest capture unavailable; original output follows."))
+    return result
 
 
 def check_readme_update(path: Path, *, base_ref: str | None = None) -> CheckResult:

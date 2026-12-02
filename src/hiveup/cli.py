@@ -38,7 +38,7 @@ from hiveup.release import (
 )
 from hiveup.render.console import render_report
 from hiveup.render.markdown import GROUPS, render_markdown
-from hiveup.render.text import ANSI_ESCAPE, raw_output_without_messages
+from hiveup.render.text import ANSI_ESCAPE, raw_output_without_messages, test_details
 
 app = typer.Typer(help="Developer CLI for Autohive integrations.", no_args_is_help=True)
 
@@ -550,11 +550,15 @@ def _write_github_outputs(
 def _group_output(results: list[CheckResult]) -> str:
     lines = []
     for result in results:
-        lines.append(f"[{result.integration}] {result.check}: {result.status}")
+        if result.check == "tests" and result.test_results is not None:
+            lines.append(test_details(result))
+        else:
+            lines.append(f"[{result.integration}] {result.check}: {result.status}")
         for message in result.messages:
             lines.append(f"  {message.severity}: {ANSI_ESCAPE.sub('', message.message).strip()}")
         output = raw_output_without_messages(result)
-        if output:
+        concise_tests = result.test_results is not None and result.status not in {"failed", "error"}
+        if output and not concise_tests:
             lines.append(output)
     return "\n".join(lines)
 

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from hiveup.checks.tests import format_test_table, parse_results
 from hiveup.core.results import CheckMessage, CheckResult, ValidationReport
-from hiveup.render.text import ANSI_ESCAPE, bandit_warnings, normalized_path, raw_output_without_messages
+from hiveup.render.text import ANSI_ESCAPE, bandit_warnings, normalized_path, raw_output_without_messages, test_details
 
 GROUPS = {
     "structure": {"structure"},
@@ -205,9 +205,14 @@ def _tests_output(results: list[CheckResult]) -> str:
     failure_outputs = []
     notices = []
     warning_sections = []
+    captured_sections = []
     for result in results:
         raw_output = ANSI_ESCAPE.sub("", result.raw_output)
         passed, failed, coverage = parse_results(raw_output)
+        if result.test_results is not None:
+            counts = result.test_results["counts"]
+            passed, failed = counts.get("passed", 0), counts.get("failed", 0)
+            captured_sections.append(test_details(result))
         total = passed + failed
         tests = f"{passed}/{total}" if total else "n/a"
         status = {
@@ -219,15 +224,23 @@ def _tests_output(results: list[CheckResult]) -> str:
         }[result.status]
         rows.append((result.integration, tests, coverage, status, result.status))
         notices.extend(f"{_message_line(message)} ({result.integration})" for message in result.messages)
-        warnings = [] if result.status in {"failed", "error"} else _pytest_warnings(raw_output, result.integration)
+        warnings = (
+            _pytest_warnings(raw_output, result.integration)
+            if result.test_results is None and result.status not in {"failed", "error"} and not result.messages
+            else []
+        )
         if warnings:
             warning_sections.append(_pytest_warning_output(result.integration, warnings))
         if result.status in {"failed", "error"} and raw_output:
             failure_outputs.extend(["", "=" * 60, f"{result.integration} — failure detail", "=" * 60, raw_output])
+        elif result.test_results is None and result.messages and raw_output:
+            failure_outputs.extend(["", f"{result.integration} — original pytest output", raw_output])
 
     lines = [format_test_table(rows)]
     if notices:
         lines.extend(["", *notices])
+    if captured_sections:
+        lines.extend(["", "\n\n".join(captured_sections)])
     if warning_sections:
         lines.extend(["", "Warnings:", *warning_sections])
     lines.extend(failure_outputs)
