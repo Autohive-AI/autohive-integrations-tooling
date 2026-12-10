@@ -1,0 +1,38 @@
+description: Find a customer and create an invoice in one action.
+actions:
+  create_customer_invoice:
+    description: Find exactly one customer by email, then create an invoice.
+    input_schema:
+      type: object
+      properties:
+        email:
+          type: string
+          example: person@example.com
+        amount:
+          type: number
+          minimum: 0
+          example: 125
+      required: [email, amount]
+      additionalProperties: false
+    steps:
+      - id: find_customer
+        operation: searchCustomers
+        arguments:
+          query:
+            email:
+              from: inputs.email
+      - id: create_invoice
+        operation: createInvoice
+        arguments:
+          body:
+            object:
+              customer_id:
+                from: steps.find_customer.body.items
+                select:
+                  exactly_one: true
+                  field: id
+              amount:
+                from: inputs.amount
+    outputs:
+      invoice_id:
+        from: steps.create_invoice.body.id

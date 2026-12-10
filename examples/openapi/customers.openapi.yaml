@@ -1,0 +1,81 @@
+openapi: 3.0.3
+info:
+  title: Example Customers API
+  version: 1.0.0
+  description: Offline example for integration generation.
+servers:
+  - url: https://api.example.com/v1
+security:
+  - ApiKey: []
+components:
+  securitySchemes:
+    ApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+  schemas:
+    Customer:
+      type: object
+      properties:
+        id:
+          type: string
+          example: customer-7
+        email:
+          type: string
+      required: [id]
+    Invoice:
+      type: object
+      properties:
+        id:
+          type: string
+          example: invoice-9
+      required: [id]
+paths:
+  /customers:
+    get:
+      operationId: searchCustomers
+      summary: Find customers by email.
+      parameters:
+        - name: email
+          in: query
+          required: true
+          schema:
+            type: string
+            example: person@example.com
+      responses:
+        '200':
+          description: Matching customers.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Customer'
+                required: [items]
+  /invoices:
+    post:
+      operationId: createInvoice
+      summary: Create an invoice for a customer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                customer_id:
+                  type: string
+                amount:
+                  type: number
+                  minimum: 0
+              required: [customer_id, amount]
+      responses:
+        '201':
+          description: Created invoice.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invoice'

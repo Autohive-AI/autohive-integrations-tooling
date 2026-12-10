@@ -6,11 +6,26 @@ Validation tools and CI/CD workflows for Autohive integrations.
 
 **Requires: Python 3.13+**
 
+## Generate integrations from OpenAPI
+
+HiveUp can generate SDK 2.1 Python integrations without AI:
+
+```bash
+hiveup generate-openapi examples/openapi/customers.openapi.yaml --name example-customers --output build/example-customers --operation searchCustomers
+```
+
+Use a workflow file to connect several API calls within one action. The generator writes
+Python handlers, action schemas, documentation, and mocked tests. It does not call the provider
+API or upload the output. See the [OpenAPI generator guide](docs/OPENAPI_GENERATOR.md) for
+installation, workflow syntax, supported features, failure behavior, and implementation details.
+The [Bitly example](examples/openapi/bitly) includes a complete local build and offline demonstration.
+
 ## What's Included
 
 | File | Description |
 |------|-------------|
 | `action.yml` | Composite GitHub Action for cross-repo integration validation ([usage](#usage-as-github-action)) |
+| `hiveup generate-openapi` | Generate SDK 2.1 integrations from OpenAPI 3.0 and optional chained workflows ([guide](docs/OPENAPI_GENERATOR.md)) |
 | `scripts/validate_integration.py` | Structure and config validation ([docs](scripts/docs/validate_integration.md)) |
 | `scripts/check_code.py` | Syntax, import, JSON, lint, format, security, dependency, and config sync checks ([docs](scripts/docs/check_code.md)) |
 | `scripts/check_imports.py` | Import availability checker ([docs](scripts/docs/check_imports.md)) |

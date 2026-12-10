@@ -12,11 +12,13 @@ license = "MIT"
 dependencies = [
   "autohive-integrations-sdk~=2.0",
   "bandit",
+  "jsonschema>=4.17.3,<5",
   "packaging",
   "pip-audit",
   "pytest>=9.0",
   "pytest-asyncio>=0.23",
   "pytest-cov>=4.0",
+  "PyYAML>=6,<7",
   "ruff",
   "typer>=0.12",
   "rich>=13.0",
@@ -38,3 +40,4 @@ version = { attr = "hiveup.__version__" }
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 norecursedirs = ["examples", "sample-api"]
+markers = ["unit: Offline unit tests with no API credentials"]

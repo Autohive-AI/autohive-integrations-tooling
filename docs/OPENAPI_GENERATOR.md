@@ -1,0 +1,326 @@
+# Generate integrations from OpenAPI
+
+`hiveup generate-openapi` creates an Autohive SDK 2.1 Python integration from a local
+OpenAPI 3.0 document. It uses fixed conversion rules and Python templates. Generation
+does not call an AI model, download references, contact the provider API, or upload an integration.
+
+The OpenAPI document defines the API contract. An optional workflow file defines the
+Autohive actions, argument mappings, chained calls, and returned fields.
+Review and test generated code before release.
+
+## Install from this branch
+
+HiveUp requires Python 3.13 or later. Install from this repository; HiveUp is not published to PyPI.
+
+```bash
+uv venv --python 3.13
+uv pip install --python .venv/bin/python -e .
+.venv/bin/hiveup generate-openapi --help
+```
+
+On Windows:
+
+```powershell
+uv venv --python 3.13 .venv
+uv pip install --python .venv/Scripts/python.exe -e .
+.venv/Scripts/hiveup.exe generate-openapi --help
+```
+
+Generation uses HiveUp's existing Ruff dependency for formatting. PyYAML reads JSON/YAML
+documents. JSON Schema checks schemas and sample values. Generated integrations do not
+depend on HiveUp, PyYAML, the input spec, or the workflow file at runtime.
+
+## First integration
+
+From the repository root, generate one action from the included example:
+
+```bash
+hiveup generate-openapi examples/openapi/customers.openapi.yaml \
+  --name example-customers \
+  --output build/example-customers \
+  --operation searchCustomers
+```
+
+Activate your environment first, or use its full executable path from the install section.
+In PowerShell, put the command on one line instead of using the Bash line continuations.
+
+Repeat `--operation` to select more endpoints. Without `--operation` or workflow actions,
+the command generates an action for every operation. Generation never executes those actions.
+Use an explicit selection when preparing a provider integration.
+
+Each selected operation needs a unique `operationId`. For automatic actions, the generator
+converts this ID to snake_case. Parameters become action inputs with their original names.
+A required JSON body becomes the `body` input. The response body is returned as `result`.
+Name collisions require an explicit workflow.
+
+### Command reference
+
+| Argument or option | Meaning |
+| --- | --- |
+| `spec` | Required local JSON or YAML file. URLs are not fetched. |
+| `--name` | Required lowercase integration name, with hyphens between words. |
+| `--output`, `-o` | Required new output directory. It must not already exist. |
+| `--operation` | Include an `operationId`. Repeat to select several. |
+| `--workflow` | Local JSON/YAML file defining actions. Cannot be combined with `--operation`. |
+
+Exit code `0` means files were written. Exit code `1` means the source, supported-feature
+checks, sample generation, or file operations failed. Typer uses exit code `2` for command
+usage errors, such as missing required options. A successful generation is not a provider API test.
+
+## Chain API calls within one action
+
+The complete example is [invoice.workflow.yaml](../examples/openapi/invoice.workflow.yaml).
+It searches for a customer, requires exactly one match, and creates an invoice with that ID.
+
+```bash
+hiveup generate-openapi examples/openapi/customers.openapi.yaml \
+  --name example-invoices --output build/example-invoices \
+  --workflow examples/openapi/invoice.workflow.yaml
+```
+
+A workflow action declares its own inputs and ordered steps:
+
+```yaml
+actions:
+  create_customer_invoice:
+    description: Find one customer and create an invoice.
+    input_schema:
+      type: object
+      properties:
+        email:
+          type: string
+          example: person@example.com
+        amount:
+          type: number
+          minimum: 0
+      required: [email, amount]
+    steps:
+      - id: find_customer
+        operation: searchCustomers
+        arguments:
+          query:
+            email:
+              from: inputs.email
+      - id: create_invoice
+        operation: createInvoice
+        arguments:
+          body:
+            object:
+              customer_id:
+                from: steps.find_customer.body.items
+                select:
+                  exactly_one: true
+                  field: id
+              amount:
+                from: inputs.amount
+    outputs:
+      invoice_id:
+        from: steps.create_invoice.body.id
+```
+
+Top-level workflow fields are `actions`, `description`, `display_name`, and `version`.
+The version defaults to `1.0.0` and must use `MAJOR.MINOR.PATCH`.
+An action accepts `description`, `display_name`, `input_schema`, `steps`, and `outputs`.
+Description, input schema, nonempty steps, and explicit nonempty outputs are required.
+Unknown workflow fields cause an error. Action names and step IDs must use snake_case.
+Step IDs must be unique within the action.
+
+### Argument and output bindings
+
+| Binding | Meaning |
+| --- | --- |
+| `{from: inputs.email}` | Read an action input. |
+| `{from: steps.lookup.body.id}` | Read an earlier response body field. |
+| `{from: steps.lookup.body.items.0.id}` | Read an array element's field. |
+| `{value: 10}` | Supply a literal JSON value. Objects, arrays, and null are also allowed. |
+| `{object: {field: <binding>}}` | Build an object from nested bindings. |
+| `select: {exactly_one: true, field: id}` | Require one item in the referenced array, then read its field. |
+
+Each binding has exactly one of `from`, `value`, or `object`. `select` can be used on a
+reference binding. References use dot-separated property names; a property containing
+a dot cannot be addressed. Expressions and executable Python are not supported.
+
+Step `arguments` accepts `path`, `query`, and `header` maps. `body` accepts one binding
+for the complete JSON body. Every required API argument must have a binding.
+An optional parameter can use a direct action input binding with `optional: true`:
+
+```yaml
+arguments:
+  query:
+    cursor:
+      from: inputs.cursor
+      optional: true
+```
+
+When the input is absent, that parameter is omitted. The generator does not insert
+schema defaults into requests. Optional body bindings are not supported; an explicit
+workflow can supply a body to an endpoint whose body is optional.
+
+## Authentication
+
+The generator reads the effective OpenAPI `security` requirement and its
+`components.securitySchemes` definition. It does not infer authentication from prose.
+Check that the provider's spec declares authentication correctly.
+
+| OpenAPI scheme | Generated custom credential | Request |
+| --- | --- | --- |
+| `http` with `scheme: bearer` | `access_token` | `Authorization: Bearer <value>` |
+| `apiKey` in `header` | `api_key` | Provider-defined header name |
+| `apiKey` in `query` | `api_key` | Provider-defined query parameter name |
+| No security requirement | None | No credential added |
+
+Credential values are supplied at runtime through the platform envelope:
+
+```python
+{"auth_type": "Custom", "credentials": {"access_token": "your-token"}}
+```
+
+Do not put real tokens into specs, workflows, examples, or generated source files.
+The generated `auth.fields` schema validates the inner credentials object.
+Configured operations must share the same credential mapping. A public operation can
+coexist with a protected one, but the integration-level credential form still applies.
+Platform OAuth registration, token exchange, token refresh, and scope selection are outside this MVP.
+
+The config writer keeps `auth.type` before other auth properties. The platform's
+System.Text.Json polymorphic upload reader requires this order. Alphabetical sorting
+previously caused the misleading error that the auth type was missing; regression tests
+cover both API-key and bearer config output.
+
+## Output and regeneration
+
+The output contains:
+
+```text
+example-invoices/
+  config.json
+  example_invoices.py
+  requirements.txt
+  requirements-dev.txt
+  README.md
+  icon.png
+  __init__.py
+  tests/
+    __init__.py
+    conftest.py
+    test_example_invoices_unit.py
+```
+
+Runtime requirements use `autohive-integrations-sdk~=2.1.0`. The PNG is a 512×512 placeholder;
+replace it before release. There is no generated `pytest.ini`, so an integrations
+monorepo can retain shared root fixtures.
+
+The same inputs, HiveUp version, and dependency versions produce the same files.
+Formatting can change with the installed Ruff version. Pin your build environment if
+you require identical bytes across machines.
+Generated Python files are formatted with isolated Ruff settings for Python 3.13 and a
+120-character line length, so machine-level Ruff settings do not change the output.
+
+Generation writes into a staging directory and renames it only after rendering succeeds.
+Existing output directories are refused. Keep source specs, workflow files, and custom
+tests under version control. Generate a new directory and review its diff when inputs
+change. There is no merge, incremental update, or preservation of hand edits in generated files.
+
+## Test, package, and try the result
+
+```bash
+uv pip install --python .venv/bin/python -r build/example-invoices/requirements-dev.txt
+python -m pytest build/example-invoices/tests -m unit -o asyncio_mode=auto -q
+hiveup check structure build/example-invoices
+hiveup check sync build/example-invoices
+hiveup check fetch build/example-invoices
+hiveup check lint build/example-invoices
+hiveup check format build/example-invoices
+hiveup check security build/example-invoices
+hiveup package build/example-invoices --output build/example-invoices.zip
+```
+
+These are focused commands for the generated integration. `hiveup package` performs
+its normal packaging checks and builds Linux/Python 3.13 deployment dependencies.
+It does not run unit tests or live API tests; run those separately.
+Packaging does not upload or publish the integration.
+
+Generated tests check successful execution and stopping after an invalid first response.
+They use samples from schema `example`, `default`, or `enum` values, or a simple value
+constructed from the schema. If valid samples cannot be constructed, generation stops.
+Add valid examples to the source schema or response media definition; do not weaken
+schema constraints just to generate tests.
+
+Generated tests share assumptions with the generator. Add independent request assertions
+and safe provider API tests. The [Bitly recipe](../examples/openapi/bitly/README.md) includes
+independent tests and an offline demonstration. It covers three existing Bitly actions
+and a fourth action that chains expansion with click-summary retrieval.
+
+## Supported features and limits
+
+Supported features are OpenAPI 3.0.x; local nonrecursive `#/` references; one absolute HTTPS
+server per selected operation; operation/path server overrides; GET, POST, PUT, PATCH,
+DELETE, HEAD, and OPTIONS; scalar path/query/header parameters with standard styles;
+JSON request and response bodies; exact success status codes; and responses with no body.
+
+Schemas support explicitly typed objects, arrays, strings, integers, numbers, and booleans,
+with normal constraints such as enum, required fields, bounds, and OpenAPI `nullable` conversion.
+JSON Schema `format` values remain annotations; email and date formats are not enforced.
+Only selected operations are converted, so unsupported schemas in unrelated operations
+do not normally prevent generation.
+
+The MVP rejects OpenAPI 3.1, external/recursive references, YAML aliases and duplicate keys,
+composite schemas (`allOf`, `oneOf`, `anyOf`), `readOnly`/`writeOnly`, binary data, non-JSON
+content, cookie parameters, array/object parameters, server variables, wildcard success
+statuses, response links, callbacks, deprecated selected operations, and TRACE.
+Multiple successful responses for one operation must have the same schema, including
+schema annotations. Automatic action generation requires request bodies to be required;
+use an explicit workflow to supply an optional API body.
+
+The supported-subset checks are not a complete OpenAPI validator. Validate the provider
+contract separately if required. Review semantic details, missing auth declarations,
+provider-specific defaults, parameter encoding, permissions, and rate limits before release.
+
+### Execution and errors
+
+Steps execute sequentially. A missing reference, invalid request/response value, undeclared
+status, or HTTP error stops the action. Earlier API calls are not undone. There is no
+rollback, compensation, polling, parallelism, condition, loop, automatic pagination,
+or custom transformation hook.
+
+The generator adds no retry layer. The SDK's own HTTP behavior still applies. Check
+provider idempotency before using write operations. HTTP errors currently use a generic
+message that omits provider response bodies and credentials. The action does not expose
+the original HTTP status or structured provider error details. Unexpected infrastructure
+exceptions are allowed to propagate. Provider-specific error mapping is a future extension.
+
+## Maintainer guide
+
+The implementation is in `src/hiveup/openapi`:
+
+| File or function | Responsibility |
+| --- | --- |
+| `cli.py` | Register the Typer command and translate expected failures to CLI errors. |
+| `generator.load_document` | Read safe JSON/YAML; reject duplicate keys, aliases, and non-JSON values. |
+| `generator.dereference` | Resolve local references and reject cycles. |
+| `generator.operation_model` | Build a common endpoint model for URL, method, parameters, auth, bodies, and responses. |
+| `generator.referenced_schema` / `validate_arguments` | Check workflow paths, earlier-step references, required arguments, and basic types. |
+| `generator.render` | Emit Python handlers, tests, and fixtures; format the source with Ruff. |
+| `generator.generate` | Select operations, create config/output schemas, and stage output files. |
+| `runtime.py` | Helpers copied into generated modules for binding resolution, encoding, schema checks, and SDK requests. |
+
+The emitter writes explicit awaited requests for each step. It also embeds an `OPERATIONS`
+dictionary and runtime helper source. Execution does not parse the OpenAPI file or load
+the generator. Bindings use dictionary/list traversal; they do not use `eval`.
+Static binding checks compare basic types. Actual request and response values are checked
+against their full schemas at runtime. A statically valid binding can still fail on a
+missing optional field or a constraint that differs between the source and target schemas.
+
+Run focused checks when changing this feature:
+
+```bash
+python -m pytest tests/test_openapi_generator.py -q -o asyncio_default_fixture_loop_scope=function
+ruff check --config ruff.toml src/hiveup/openapi tests/test_openapi_generator.py examples/openapi
+ruff format --check --config ruff.toml src/hiveup/openapi tests/test_openapi_generator.py examples/openapi
+```
+
+Tests use the released SDK with mocked HTTP responses. They cover chained request mapping,
+authentication, path encoding, optional omission, schema failures, invalid workflows,
+unsupported features, output protection, reproducibility, and running generated tests.
+The Bitly recipe test also runs its independent generated-integration tests and offline demo.
+The existing Self Test workflow runs these tests; example changes trigger that workflow too.
+The installed-wheel smoke test checks that generation works outside the source checkout.
