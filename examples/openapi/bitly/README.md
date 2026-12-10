@@ -95,4 +95,16 @@ The extracted spec retains Bitly's Apache 2.0 license metadata.
 
 Bitly calls are not part of the automated tests. A live click-summary test needs a link
 owned by the connected account and an account plan with the required analytics access.
-A failed live call currently returns a generic error, so it cannot establish the exact provider error.
+An unmapped failed call returns the HTTP status without the provider's raw error body.
+
+## Empty results
+
+Version `1.0.1` returns a normal result when Bitly expansion responds with HTTP `404`:
+
+```json
+{"result": true, "found": false, "long_url": null, "message": "No matching Bitlink was found."}
+```
+
+A successful expansion returns `found: true`. In `expand_and_get_clicks`, an expansion
+`404` ends the action before the analytics request. Zero clicks also remain a success.
+Analytics access errors, rate limits, and server failures remain errors with their HTTP status.

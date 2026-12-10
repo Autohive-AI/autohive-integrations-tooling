@@ -557,6 +557,32 @@ def test_invalid_display_names_are_rejected_before_emission(spec, workflow, tmp_
     assert not (tmp_path / "output").exists()
 
 
+@pytest.mark.asyncio
+async def test_explicit_empty_rule_returns_data_and_stops_the_chain(spec, workflow, tmp_path):
+    spec["paths"]["/customers"]["get"]["responses"]["404"] = {"description": "No matching customer"}
+    empty = {"found": False, "items": [], "message": "No matching customer."}
+    workflow["actions"]["create_customer_invoice"]["steps"][0]["on_http_error"] = {"404": {"return": empty}}
+    output = tmp_path / "generated"
+    generate(spec, "empty-example", output, workflow)
+    _, integration = load_generated(output)
+    ctx = context(HTTPError(status=404, message="private-provider-message"))
+    result = await integration.execute_action("create_customer_invoice", {"email": "a", "amount": 1}, ctx)
+    assert result.type == ResultType.ACTION
+    assert result.result.data == empty
+    assert ctx.fetch.await_count == 1
+
+
+@pytest.mark.parametrize("status,declared", [("403", True), ("500", True), ("404", False)])
+def test_empty_rules_reject_failures_and_undeclared_statuses(spec, workflow, tmp_path, status, declared):
+    if declared:
+        spec["paths"]["/customers"]["get"]["responses"][status] = {"description": "Error"}
+    workflow["actions"]["create_customer_invoice"]["steps"][0]["on_http_error"] = {
+        status: {"return": {"found": False}},
+    }
+    with pytest.raises(GenerationError, match="status|404 and 410"):
+        generate(spec, "empty-example", tmp_path / "generated", workflow)
+
+
 def test_bitly_recipe_builds_and_runs_offline(tmp_path):
     recipe = EXAMPLES / "bitly"
     output = tmp_path / "bitly-generated"
@@ -582,7 +608,7 @@ def test_bitly_recipe_builds_and_runs_offline(tmp_path):
         "mode": "offline",
         "action": "expand_and_get_clicks",
         "calls": 2,
-        "data": {"long_url": "https://example.com/", "total_clicks": 12, "result": True},
+        "data": {"long_url": "https://example.com/", "total_clicks": 12, "found": True, "result": True},
     }
     tested = subprocess.run(
         [
@@ -606,7 +632,7 @@ def test_bitly_recipe_builds_and_runs_offline(tmp_path):
         check=False,
     )
     assert tested.returncode == 0, tested.stdout + tested.stderr
-    assert "20 passed" in tested.stdout
+    assert "29 passed" in tested.stdout
     assert (output / "icon.png").read_bytes() == (recipe / "icon.png").read_bytes()
 
 

@@ -178,6 +178,40 @@ Description, input schema, nonempty steps, and explicit nonempty outputs are req
 Unknown workflow fields cause an error. Action names and step IDs must use snake_case.
 Step IDs must be unique within the action.
 
+### Expected absence and empty results
+
+A successful response containing an empty list or zero count remains a success. An HTTP
+error is not automatically an empty result. For an operation where the provider uses `404`
+or `410` for an expected missing resource, a step can return explicit normal action data:
+
+```yaml
+steps:
+  - id: expand
+    operation: expandBitlink
+    arguments:
+      body:
+        object:
+          bitlink_id:
+            from: inputs.bitlink
+    on_http_error:
+      '404':
+        return:
+          result: true
+          found: false
+          long_url: null
+          message: No matching Bitlink was found.
+```
+
+The return value is a nonempty literal JSON object. A matching status ends the whole
+action successfully; later steps do not run. The generator includes this return shape
+as an alternative in the action's output schema and generates a mocked test for it.
+This output-schema union does not add support for composed OpenAPI input schemas.
+
+Only `404` and `410` can use this rule, and the operation must declare the status.
+Do not use it to hide authentication, permission, rate-limit, or server failures.
+The Bitly recipe applies it to expansion only. A click-summary failure still returns an
+error because it can mean analytics are unavailable to that account.
+
 ### Argument and output bindings
 
 | Binding | Meaning |
@@ -340,10 +374,10 @@ The runtime helper sends a top-level JSON `null` as explicit bytes because SDK 2
 SDK's empty-string or null representation, including empty `202` responses.
 
 The generator adds no retry layer. The SDK's own HTTP behavior still applies. Check
-provider idempotency before using write operations. HTTP errors currently use a generic
-message that omits provider response bodies and credentials. The action does not expose
-the original HTTP status or structured provider error details. Unexpected infrastructure
-exceptions are allowed to propagate. Provider-specific error mapping is a future extension.
+provider idempotency before using write operations. Unmapped HTTP errors include the
+HTTP status and omit provider response bodies and credentials. For chained actions the
+message also states that earlier steps may have completed. Unexpected infrastructure
+exceptions are allowed to propagate. Structured provider error details remain unsupported.
 The generated error message does not suppress the SDK's own transport logging.
 
 ## Maintainer guide

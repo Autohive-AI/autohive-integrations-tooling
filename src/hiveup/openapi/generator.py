@@ -396,6 +396,7 @@ def operation_model(spec, path, item, method, operation):
         "auth": auth,
         "body": body,
         "responses": responses,
+        "error_statuses": [str(status) for status in operation["responses"] if re.fullmatch(r"[45]\d\d", str(status))],
     }
 
 
@@ -606,6 +607,7 @@ def render(config, actions, operations, module):
     source += f'\n\n{module} = Integration.load(Path(__file__).with_name("config.json"))\n'
     source += f"\nOPERATIONS = {literal(operations)}\n"
     test_cases = []
+    empty_cases = []
     for index, (name, action) in enumerate(actions.items()):
         source += f"\n\n@{module}.action({name!r})\nclass GeneratedAction{index}(ActionHandler):\n"
         source += "    async def execute(self, inputs, context):\n        action_inputs = {}\n"
@@ -613,23 +615,45 @@ def render(config, actions, operations, module):
             source += f"        if {field!r} in inputs:\n            action_inputs[{field!r}] = inputs[{field!r}]\n"
         source += "        steps = {}\n        try:\n"
         for step in action["steps"]:
-            source += (
+            call = (
                 f"            steps[{step['id']!r}] = await request(\n"
                 f"                context, OPERATIONS[{step['operation']!r}],\n"
                 f"                arguments({literal(step['arguments'])}, action_inputs, steps),\n            )\n"
             )
+            policy = step.get("on_http_error", {})
+            if policy:
+                source += "            try:\n" + "\n".join("    " + line for line in call.splitlines()) + "\n"
+                source += "            except HTTPError as exc:\n"
+                for status, rule in policy.items():
+                    source += f"                if exc.status == {int(status)}:\n"
+                    source += f"                    return ActionResult(data={literal(rule['return'])})\n"
+                source += "                raise\n"
+            else:
+                source += call
         source += f"            output_bindings = {literal(action['outputs'])}\n"
         source += (
             "            return ActionResult(data={name: resolve(binding, action_inputs, steps)\n"
             "                                      for name, binding in output_bindings.items()})\n"
             "        except WorkflowError as exc:\n            return ActionError(message=str(exc))\n"
-            "        except HTTPError:\n            return ActionError(\n"
-            '                message="An API request failed. Earlier calls may have completed.")\n'
+            "        except HTTPError as exc:\n            return ActionError(\n"
+            '                message=f"An API request failed (HTTP {exc.status}).'
+            + (" Earlier steps may have completed." if len(action["steps"]) > 1 else "")
+            + '")\n'
         )
         inputs = sample(config["actions"][name]["input_schema"])
         step_samples, responses = {}, []
         for step in action["steps"]:
             operation = operations[step["operation"]]
+            for status, rule in step.get("on_http_error", {}).items():
+                empty_cases.append(
+                    {
+                        "action": name,
+                        "inputs": inputs,
+                        "responses": copy.deepcopy(responses),
+                        "status": int(status),
+                        "expected": rule["return"],
+                    }
+                )
             try:
                 values = arguments(step["arguments"], inputs, step_samples)
             except WorkflowError as exc:
@@ -680,6 +704,24 @@ def render(config, actions, operations, module):
         "    assert result.type == ResultType.ACTION_ERROR\n"
         "    assert mock_context.fetch.await_count == 1\n"
     )
+    if empty_cases:
+        tests = tests.replace(
+            "from autohive_integrations_sdk import FetchResponse, ResultType",
+            "from autohive_integrations_sdk import FetchResponse, HTTPError, ResultType",
+        )
+        tests += (
+            f"\n\nEMPTY_CASES = {literal(empty_cases)}\n\n"
+            '@pytest.mark.parametrize("case", EMPTY_CASES)\n'
+            "async def test_expected_empty_result(case, mock_context):\n"
+            "    mock_context.fetch.side_effect = [\n"
+            '        *[FetchResponse(headers={}, **value) for value in case["responses"]],\n'
+            '        HTTPError(status=case["status"], message="offline expected absence"),\n'
+            "    ]\n"
+            f'    result = await {module}.execute_action(case["action"], case["inputs"], mock_context)\n'
+            "    assert result.type == ResultType.ACTION\n"
+            '    assert result.result.data == case["expected"]\n'
+            '    assert mock_context.fetch.await_count == len(case["responses"]) + 1\n'
+        )
     conftest = (
         "import sys\nfrom pathlib import Path\nfrom unittest.mock import AsyncMock, MagicMock\n\nimport pytest\n\n"
         "sys.path.insert(0, str(Path(__file__).resolve().parents[1]))\n\n\n"
@@ -882,8 +924,9 @@ def generate(spec, name, output, workflow=None, selected=None):
         inputs = raw["input_schema"] if workflow.get("actions") is None else schema(raw.get("input_schema", {}))
         require(inputs.get("type") == "object", "Action inputs must be an object schema.")
         step_schemas = {}
+        empty_schemas = []
         for step in raw["steps"]:
-            keys(step, {"id", "operation", "arguments"}, "step")
+            keys(step, {"id", "operation", "arguments", "on_http_error"}, "step")
             step_id = step.get("id", "")
             require(
                 identifier(step_id) == step_id and step_id not in step_schemas,
@@ -891,6 +934,15 @@ def generate(spec, name, output, workflow=None, selected=None):
             )
             step.setdefault("arguments", {})
             operation = operations[step["operation"]]
+            policy = step.get("on_http_error", {})
+            require(isinstance(policy, dict), "on_http_error must be an object.")
+            for status, rule in policy.items():
+                require(status in {"404", "410"}, "Empty-result rules support only HTTP 404 and 410.")
+                require(status in operation["error_statuses"], "Empty-result status must be declared by the operation.")
+                keys(rule, {"return"}, "on_http_error rule")
+                data = rule.get("return")
+                require(isinstance(data, dict) and data, "Empty-result return must be a nonempty literal object.")
+                empty_schemas.append({"type": "object", "enum": [data]})
             validate_arguments(step["arguments"], operation, inputs, step_schemas)
             step_schemas[step_id] = object_schema({"body": success_schema(operation)})
         outputs = raw.get("outputs")
@@ -900,7 +952,11 @@ def generate(spec, name, output, workflow=None, selected=None):
             "display_name": display_name,
             "description": raw["description"],
             "input_schema": inputs,
-            "output_schema": object_schema(output_properties),
+            "output_schema": (
+                {"type": "object", "anyOf": [object_schema(output_properties), *empty_schemas]}
+                if empty_schemas
+                else object_schema(output_properties)
+            ),
         }
         actions[name_] = raw
     source, tests, conftest = render(config, actions, operations, module)

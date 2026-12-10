@@ -1,6 +1,6 @@
 display_name: Bitly Generated MVP
 description: Local Bitly MVP generated from the official OpenAPI spec. Three single-call actions and one chained action.
-version: 1.0.0
+version: 1.0.1
 actions:
   get_user:
     description: Get the authenticated Bitly user.
@@ -30,12 +30,21 @@ actions:
     steps:
       - id: expand
         operation: expandBitlink
+        on_http_error:
+          '404':
+            return:
+              result: true
+              found: false
+              long_url: null
+              message: No matching Bitlink was found.
         arguments:
           body:
             object:
               bitlink_id:
                 from: inputs.bitlink
     outputs:
+      found:
+        value: true
       long_url:
         from: steps.expand.body.long_url
       result:
@@ -101,6 +110,13 @@ actions:
     steps:
       - id: expand
         operation: expandBitlink
+        on_http_error:
+          '404':
+            return:
+              result: true
+              found: false
+              long_url: null
+              message: No matching Bitlink was found.
         arguments:
           body:
             object:
@@ -118,6 +134,8 @@ actions:
             units:
               from: inputs.units
     outputs:
+      found:
+        value: true
       long_url:
         from: steps.expand.body.long_url
       total_clicks:

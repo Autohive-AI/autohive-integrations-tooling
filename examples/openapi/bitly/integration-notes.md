@@ -4,6 +4,9 @@ This is a partial recreation of the existing Bitly integration.
 It provides `get_user`, `expand_bitlink`, and `get_clicks_summary`.
 It also provides `expand_and_get_clicks` to test chained API calls.
 The chained action uses `id` from the expansion response in the click-summary request.
+Both expansion actions return `found: false` and a clear no-match message for an expansion
+HTTP `404`. The chained action then stops before requesting analytics. Zero clicks remain
+a successful result. Other API failures include the HTTP status in the error message.
 
 Use a Bitly generic access token in the `access_token` credential field.
 See [Bitly authentication](https://dev.bitly.com/docs/getting-started/authentication/).
