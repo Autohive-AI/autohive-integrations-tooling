@@ -8,6 +8,54 @@ The OpenAPI document defines the API contract. An optional workflow file defines
 Autohive actions, argument mappings, chained calls, and returned fields.
 Review and test generated code before release.
 
+## Why use this tool
+
+The tool removes repeated implementation work when an API fits the supported subset.
+One reviewed API contract supplies the endpoint paths, parameter schemas, body schemas,
+authentication mapping, and response schemas. The generator creates both the action
+configuration and the Python request handlers from that contract.
+
+This has four practical benefits:
+
+- **Less repeated code.** Authors do not need to write the same SDK request, encoding,
+  schema, and fixture setup for each supported endpoint.
+- **Consistent changes.** Keep the spec and workflow under version control. When either
+  changes, generate a new directory and review the source diff. This makes contract changes
+  visible without editing each generated file by hand.
+- **Repeatable builds.** Fixed rules replace model prompts and model responses in the
+  generation step. The same inputs and tool versions can be checked in CI. Generation
+  needs no model credentials or model API calls.
+- **Reviewable artifacts.** The result is ordinary Python and JSON. Maintainers can inspect,
+  test, package, and run it through the same SDK and HiveUp checks as a handwritten integration.
+  HiveUp is not an extra production service or workflow-engine dependency.
+
+The division of work is explicit:
+
+| Work area | Tool output | Author responsibility |
+| --- | --- | --- |
+| API contract | Request code and schemas for selected supported operations | Check the provider spec against its documentation and behavior. |
+| Action design | Single-call actions, or ordered calls from a workflow file | Choose useful actions, names, inputs, and output fields. |
+| Chained calls | Resolve earlier results into later arguments | Define the workflow and consider partial completion and idempotency. |
+| Tests | Schema-sample tests and mocked response fixtures | Add independent request assertions and safe live API verification. |
+| Release | Files that can be checked and packaged with HiveUp | Review permissions, error behavior, branding, compatibility, and deployment. |
+
+### When it is a good fit
+
+Start with a provider that has an accurate OpenAPI 3.0 spec, JSON endpoints, and API-key
+or bearer credentials. A small, selected set of operations gives a useful first test.
+The [Bitly example](../examples/openapi/bitly/README.md) demonstrates three existing actions
+and a fourth action with two calls. It includes independent request tests that check the
+actual ID passed between the two calls.
+
+Where uploads, OAuth setup, schema composition, loops, complex pagination, or custom
+business rules form most of the integration, this MVP will leave more work for the author.
+Its value depends on the share of the contract that it can represent accurately. Use
+the supported-feature checks to establish that fit before committing to a full recreation.
+
+Generation speed alone does not measure integration delivery time. API research, workflow
+design, independent tests, live verification, and review still take time. This repository
+does not claim a measured reduction in end-to-end delivery time across providers.
+
 ## Install from this branch
 
 HiveUp requires Python 3.13 or later. Install from this repository; HiveUp is not published to PyPI.
@@ -58,7 +106,7 @@ Name collisions require an explicit workflow.
 | Argument or option | Meaning |
 | --- | --- |
 | `spec` | Required local JSON or YAML file. URLs are not fetched. |
-| `--name` | Required lowercase integration name, with hyphens between words. |
+| `--name` | Required lowercase integration name, with hyphens between words. Python built-ins, standard modules, and runtime helper names are reserved. |
 | `--output`, `-o` | Required new output directory. It must not already exist. |
 | `--operation` | Include an `operationId`. Repeat to select several. |
 | `--workflow` | Local JSON/YAML file defining actions. Cannot be combined with `--operation`. |
@@ -66,6 +114,11 @@ Name collisions require an explicit workflow.
 Exit code `0` means files were written. Exit code `1` means the source, supported-feature
 checks, sample generation, or file operations failed. Typer uses exit code `2` for command
 usage errors, such as missing required options. A successful generation is not a provider API test.
+
+Files with a `.json` extension use the strict JSON parser. Other filenames use safe YAML
+parsing with YAML 1.2 boolean and number rules. Duplicate keys are rejected, including a
+numeric YAML status and a quoted status that both become the same JSON key. Non-finite
+numbers and YAML timestamps are rejected. Quote date examples to keep them as strings.
 
 ## Chain API calls within one action
 
@@ -282,11 +335,16 @@ status, or HTTP error stops the action. Earlier API calls are not undone. There 
 rollback, compensation, polling, parallelism, condition, loop, automatic pagination,
 or custom transformation hook.
 
+The runtime helper sends a top-level JSON `null` as explicit bytes because SDK 2.1 treats
+`json=None` as an absent request body. For a response that declares no body, it accepts the
+SDK's empty-string or null representation, including empty `202` responses.
+
 The generator adds no retry layer. The SDK's own HTTP behavior still applies. Check
 provider idempotency before using write operations. HTTP errors currently use a generic
 message that omits provider response bodies and credentials. The action does not expose
 the original HTTP status or structured provider error details. Unexpected infrastructure
 exceptions are allowed to propagate. Provider-specific error mapping is a future extension.
+The generated error message does not suppress the SDK's own transport logging.
 
 ## Maintainer guide
 

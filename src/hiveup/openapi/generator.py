@@ -1,5 +1,6 @@
 """Validate a bounded OpenAPI subset and emit reviewable Python source."""
 
+import builtins
 import copy
 import json
 import keyword
@@ -36,41 +37,70 @@ def keys(value, allowed, location):
     require(not (set(value) - set(allowed)), f"Unsupported fields at {location}: {sorted(set(value) - set(allowed))}")
 
 
+def unique_mapping(pairs):
+    result = {}
+    for key, value in pairs:
+        require(type(key) in (str, int), "Document keys must be strings or response status numbers.")
+        key = str(key)
+        require(key not in result, f"Duplicate document key: {key}")
+        result[key] = value
+    return result
+
+
 class DocumentLoader(yaml.SafeLoader):
     """Reject duplicate keys instead of silently replacing definitions."""
 
     def construct_mapping(self, node, deep=False):
-        mapping = {}
-        for key_node, value_node in node.value:
-            key = self.construct_object(key_node, deep=deep)
-            require(type(key) in (str, int), "Document keys must be strings or response status numbers.")
-            require(key not in mapping, f"Duplicate document key: {key}")
-            mapping[key] = self.construct_object(value_node, deep=deep)
-        return mapping
+        return unique_mapping(
+            (self.construct_object(key, deep=deep), self.construct_object(value, deep=deep))
+            for key, value in node.value
+        )
+
+    def construct_yaml_int(self, node):
+        value = self.construct_scalar(node)
+        sign = -1 if value.startswith("-") else 1
+        value = value.lstrip("+-")
+        base = 8 if value.startswith("0o") else 16 if value.startswith("0x") else 10
+        return sign * int(value[2:] if base != 10 else value, base)
 
 
-# OpenAPI uses YAML 1.2 boolean spelling. Preserve names such as "on" and "off".
+# Use YAML 1.2 core scalar rules instead of PyYAML's YAML 1.1 bool/numeric rules.
 DocumentLoader.yaml_implicit_resolvers = {
-    character: [(tag, pattern) for tag, pattern in resolvers if tag != "tag:yaml.org,2002:bool"]
+    character: [
+        (tag, pattern)
+        for tag, pattern in resolvers
+        if tag not in {"tag:yaml.org,2002:bool", "tag:yaml.org,2002:int", "tag:yaml.org,2002:float"}
+    ]
     for character, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
 DocumentLoader.add_implicit_resolver(
     "tag:yaml.org,2002:bool", re.compile(r"^(?:true|false)$", re.IGNORECASE), list("tTfF")
 )
+DocumentLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:int", re.compile(r"^[-+]?(?:[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$"), list("-+0123456789")
+)
+DocumentLoader.add_constructor("tag:yaml.org,2002:int", DocumentLoader.construct_yaml_int)
+DocumentLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:float",
+    re.compile(r"^(?:[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?|[-+]?\.inf|\.nan)$", re.IGNORECASE),
+    list("-+0123456789."),
+)
 
 
 def load_document(path):
     try:
-        # SafeLoader does not execute Python constructors. JSON is also valid YAML.
         text = Path(path).read_text(encoding="utf-8")
-        require(
-            not any(isinstance(token, yaml.tokens.AliasToken) for token in yaml.scan(text)),
-            "YAML aliases are not supported. Use local OpenAPI $ref references.",
-        )
-        document = yaml.load(text, Loader=DocumentLoader)
-        # Reject timestamps, sets, and non-finite numbers. Normalize YAML numeric status keys.
+        if Path(path).suffix.lower() == ".json":
+            document = json.loads(text, object_pairs_hook=unique_mapping)
+        else:
+            require(
+                not any(isinstance(token, yaml.tokens.AliasToken) for token in yaml.scan(text)),
+                "YAML aliases are not supported. Use local OpenAPI $ref references.",
+            )
+            document = yaml.load(text, Loader=DocumentLoader)
+        # Reject timestamps, sets, and non-finite numbers in either input format.
         document = json.loads(json.dumps(document, allow_nan=False))
-    except (yaml.YAMLError, UnicodeError, TypeError, ValueError) as exc:
+    except (yaml.YAMLError, UnicodeError, TypeError, ValueError, RecursionError) as exc:
         if isinstance(exc, GenerationError):
             raise
         raise GenerationError(f"Cannot parse {path}: {exc}") from None
@@ -78,12 +108,30 @@ def load_document(path):
     return document
 
 
-def dereference(value, root, stack=()):
+# These objects contain user-defined names, not OpenAPI/Schema keyword names.
+NAMED_MAPS = {
+    "properties",
+    "schemas",
+    "responses",
+    "headers",
+    "content",
+    "examples",
+    "securitySchemes",
+    "parameters",
+    "requestBodies",
+    "links",
+    "callbacks",
+    "paths",
+}
+LITERAL_ANNOTATIONS = {"example", "default", "enum", "value"}
+
+
+def dereference(value, root, stack=(), *, named_map=False):
     if isinstance(value, list):
         return [dereference(item, root, stack) for item in value]
     if not isinstance(value, dict):
         return value
-    if "$ref" in value:
+    if "$ref" in value and not named_map:
         require(len(value) == 1, "$ref siblings are not supported in OpenAPI 3.0.")
         ref = value["$ref"]
         require(isinstance(ref, str) and ref.startswith("#/"), "Only local #/ references are supported.")
@@ -95,7 +143,15 @@ def dereference(value, root, stack=()):
         except (KeyError, TypeError):
             raise GenerationError(f"Unresolved reference: {ref}") from None
         return dereference(target, root, (*stack, ref))
-    return {key: dereference(item, root, stack) for key, item in value.items()}
+    result = {}
+    for key, item in value.items():
+        if not named_map and key in LITERAL_ANNOTATIONS:
+            result[key] = copy.deepcopy(item)
+        else:
+            result[key] = dereference(
+                item, root, stack, named_map=not named_map and key in NAMED_MAPS and isinstance(item, dict)
+            )
+    return result
 
 
 SCHEMA_KEYS = {
@@ -142,6 +198,7 @@ def schema(value):
     result.pop("readOnly", None)
     result.pop("writeOnly", None)
     nullable = result.pop("nullable", False)
+    require(isinstance(nullable, bool), "Schema nullable must be a boolean.")
     kind = result.get("type")
     require(
         isinstance(kind, str) and kind in {"object", "array", "string", "integer", "number", "boolean"},
@@ -153,7 +210,12 @@ def schema(value):
         result["properties"] = {name: schema(prop) for name, prop in result.get("properties", {}).items()}
         if isinstance(result.get("additionalProperties"), dict):
             result["additionalProperties"] = schema(result["additionalProperties"])
-        require(set(result.get("required", [])) <= set(result["properties"]), "Required properties must be declared.")
+        required = result.get("required", [])
+        require(
+            isinstance(required, list) and all(isinstance(name, str) for name in required),
+            "Schema required must be an array of property names.",
+        )
+        require(set(required) <= set(result["properties"]), "Required properties must be declared.")
     if kind == "array":
         require("items" in result, "Array schemas must declare items.")
         result["items"] = schema(result["items"])
@@ -277,6 +339,7 @@ def operation_model(spec, path, item, method, operation):
             "Only non-null scalar parameters are supported.",
         )
         required = parameter.get("required", False)
+        require(isinstance(required, bool), "Parameter required must be a boolean.")
         require(location != "path" or required, "Path parameters must be required.")
         if "example" in parameter:
             converted["example"] = parameter["example"]
@@ -304,6 +367,7 @@ def operation_model(spec, path, item, method, operation):
     if "requestBody" in operation:
         request_body = operation["requestBody"]
         require(isinstance(request_body, dict), "Request body definitions must be objects.")
+        require(isinstance(request_body.get("required", False), bool), "Request body required must be a boolean.")
         body = {
             "required": request_body.get("required", False),
             "schema": json_content(request_body.get("content"), "Request body"),
@@ -354,8 +418,9 @@ def success_schema(operation):
     return options[0]
 
 
-def referenced_schema(binding, inputs, steps):
+def referenced_schema(binding, inputs, steps, *, allow_optional=False):
     keys(binding, {"from", "value", "object", "select", "optional"}, "binding")
+    require(allow_optional or "optional" not in binding, "optional is only supported on parameter bindings.")
     require(
         sum(key in binding for key in ("from", "value", "object")) == 1,
         "Bindings need exactly one of 'from', 'value', or 'object'.",
@@ -410,8 +475,8 @@ def referenced_schema(binding, inputs, steps):
     return copy.deepcopy(current)
 
 
-def validate_binding(binding, target, inputs, steps):
-    source = referenced_schema(binding, inputs, steps)
+def validate_binding(binding, target, inputs, steps, *, allow_optional=False):
+    source = referenced_schema(binding, inputs, steps, allow_optional=allow_optional)
     if "object" in binding:
         require(target.get("type") == "object", "Object binding requires an object target.")
         require(set(target.get("required", [])) <= set(binding["object"]), "Object binding misses required properties.")
@@ -447,7 +512,7 @@ def validate_arguments(bindings, operation, inputs, steps):
         require(isinstance(values, dict), f"{group} arguments must be an object.")
         for name, binding in values.items():
             require((group, name) in declared, f"Unknown argument: {group}.{name}")
-            validate_binding(binding, declared[(group, name)]["schema"], inputs, steps)
+            validate_binding(binding, declared[(group, name)]["schema"], inputs, steps, allow_optional=True)
             if "optional" in binding:
                 require(
                     binding["optional"] is True
@@ -667,7 +732,12 @@ def placeholder_icon():
 
 def generate(spec, name, output, workflow=None, selected=None):
     require(isinstance(spec, dict), "OpenAPI document must be an object.")
+    require(isinstance(spec.get("info", {}), dict), "OpenAPI info must be an object.")
+    components = spec.get("components", {})
+    require(isinstance(components, dict), "OpenAPI components must be an object.")
+    require(isinstance(components.get("securitySchemes", {}), dict), "Security schemes must be an object.")
     workflow = copy.deepcopy(workflow)
+    output = Path(output)
     require(
         re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", name),
         "Integration names must use lowercase words separated by hyphens.",
@@ -675,6 +745,7 @@ def generate(spec, name, output, workflow=None, selected=None):
     module = identifier(name)
     require(
         module not in sys.stdlib_module_names
+        and module not in vars(builtins)
         and module
         not in {
             "json",
@@ -702,9 +773,13 @@ def generate(spec, name, output, workflow=None, selected=None):
         isinstance(spec.get("openapi"), str) and re.fullmatch(r"3\.0\.\d+", spec["openapi"]),
         "MVP supports OpenAPI 3.0.x only.",
     )
-    workflow = workflow or {}
+    workflow = {} if workflow is None else workflow
     keys(workflow, {"actions", "description", "display_name", "version"}, "workflow")
     require(not selected or not workflow.get("actions"), "Use --operation or workflow actions, not both.")
+    require(
+        not output.exists() and not output.is_symlink(),
+        f"Output already exists: {output}. Generate into a new directory and review the diff.",
+    )
     indexed = {}
     require(isinstance(spec.get("paths"), dict), "OpenAPI paths must be an object.")
     for path, item in spec.get("paths", {}).items():
@@ -721,7 +796,7 @@ def generate(spec, name, output, workflow=None, selected=None):
             require(operation_id not in indexed, f"Duplicate operationId: {operation_id}")
             indexed[operation_id] = (path, item, method, operation)
     raw_actions = workflow.get("actions")
-    if raw_actions is not None:
+    if "actions" in workflow:
         require(isinstance(raw_actions, dict) and raw_actions, "Workflow actions must be a nonempty object.")
         wanted = []
         for action in raw_actions.values():
@@ -748,7 +823,7 @@ def generate(spec, name, output, workflow=None, selected=None):
         resolved = dereference(operation, spec)
         auth_spec = {
             "security": spec.get("security", []),
-            "components": {"securitySchemes": dereference(spec.get("components", {}).get("securitySchemes", {}), spec)},
+            "components": {"securitySchemes": dereference(components.get("securitySchemes", {}), spec, named_map=True)},
         }
         operations[operation_id] = operation_model(auth_spec, path, merged, method, resolved)
     if raw_actions is None:
@@ -768,6 +843,10 @@ def generate(spec, name, output, workflow=None, selected=None):
         "entry_point": module + ".py",
         "actions": {},
     }
+    for field in ("description", "display_name"):
+        require(
+            isinstance(config[field], str) and config[field].strip(), f"Integration {field} must be a nonempty string."
+        )
     require(
         isinstance(config["version"], str) and re.fullmatch(r"\d+\.\d+\.\d+", config["version"]),
         "Version must be MAJOR.MINOR.PATCH.",
@@ -795,6 +874,10 @@ def generate(spec, name, output, workflow=None, selected=None):
         require(identifier(name_) == name_, "Workflow action names must use snake_case.")
         keys(raw, {"description", "display_name", "input_schema", "steps", "outputs"}, "action")
         require(isinstance(raw.get("description"), str) and raw["description"], "Each action needs a description.")
+        display_name = raw.get("display_name", name_.replace("_", " ").title())
+        require(
+            isinstance(display_name, str) and display_name.strip(), "Action display_name must be a nonempty string."
+        )
         # Automatic actions already have converted Draft4 schemas (including nullable type arrays).
         inputs = raw["input_schema"] if workflow.get("actions") is None else schema(raw.get("input_schema", {}))
         require(inputs.get("type") == "object", "Action inputs must be an object schema.")
@@ -814,7 +897,7 @@ def generate(spec, name, output, workflow=None, selected=None):
         require(isinstance(outputs, dict) and outputs, "Each action needs explicit outputs.")
         output_properties = {key: referenced_schema(binding, inputs, step_schemas) for key, binding in outputs.items()}
         config["actions"][name_] = {
-            "display_name": raw.get("display_name", name_.replace("_", " ").title()),
+            "display_name": display_name,
             "description": raw["description"],
             "input_schema": inputs,
             "output_schema": object_schema(output_properties),
@@ -855,8 +938,6 @@ def generate(spec, name, output, workflow=None, selected=None):
         f"tests/test_{module}_unit.py": tests,
         "icon.png": placeholder_icon(),
     }
-    output = Path(output)
-    require(not output.exists(), f"Output already exists: {output}. Generate into a new directory and review the diff.")
     output.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=".openapi-stage-", dir=output.parent))
     try:

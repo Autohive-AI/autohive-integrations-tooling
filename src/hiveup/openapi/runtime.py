@@ -92,12 +92,21 @@ async def request(context, operation, values):
         if not operation["body"]:
             raise WorkflowError("This operation does not accept a request body.")
         check(values["body"], operation["body"]["schema"], "request body")
-        kwargs["json"] = values["body"]
+        if values["body"] is None:
+            # SDK 2.1 treats json=None as an absent body. Send the JSON null bytes explicitly.
+            kwargs["data"] = b"null"
+            headers["Content-Type"] = "application/json"
+        else:
+            kwargs["json"] = values["body"]
     elif operation["body"] and operation["body"]["required"]:
         raise WorkflowError("A required request body is missing.")
     response = await context.fetch(operation["base_url"] + path, **kwargs)
     response_schema = operation["responses"].get(str(response.status))
     if response_schema is None:
         raise WorkflowError("The API returned an undeclared response status.")
-    check(response.data, response_schema, "response body")
-    return {"body": response.data}
+    body = response.data
+    if response_schema == {"type": "null"} and body == "":
+        # The SDK normalizes only some empty 2xx statuses to None.
+        body = None
+    check(body, response_schema, "response body")
+    return {"body": body}

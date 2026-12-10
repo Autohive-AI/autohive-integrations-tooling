@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
-from autohive_integrations_sdk import FetchResponse, HTTPError, ResultType
+from autohive_integrations_sdk import ExecutionContext, FetchResponse, HTTPError, ResultType
 from hiveup.openapi import GenerationError, generate
 from typer.testing import CliRunner
 from hiveup.cli import app
@@ -392,6 +392,169 @@ def test_formatter_preserves_unicode():
 
     source = 'description = "A contact — café"\n'
     assert format_python(source) == source
+
+
+@pytest.mark.parametrize(
+    "filename,text,expected",
+    [
+        ("spec.json", '{"value": 1e3}', {"value": 1000.0}),
+        ("spec.yaml", "value: 1e3\nleading: 010\noctal: 0o10\n", {"value": 1000.0, "leading": 10, "octal": 8}),
+    ],
+)
+def test_document_numbers_follow_json_and_yaml12_rules(tmp_path, filename, text, expected):
+    path = tmp_path / filename
+    path.write_text(text, encoding="utf-8")
+    assert load_document(path) == expected
+
+
+@pytest.mark.parametrize(
+    "filename,text",
+    [
+        ("spec.json", '{"name": 1, "name": 2}'),
+        ("spec.yaml", '200: first\n"200": second\n'),
+        ("spec.json", '{"value": NaN}'),
+        ("spec.json", '{"value": 1e999}'),
+        ("spec.json", '{unquoted: "not JSON"}'),
+    ],
+)
+def test_document_loader_rejects_ambiguous_or_invalid_json(tmp_path, filename, text):
+    path = tmp_path / filename
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(GenerationError):
+        load_document(path)
+
+
+@pytest.mark.parametrize("name", ["str", "dict", "len"])
+def test_name_cannot_shadow_python_builtins(tmp_path, name):
+    with pytest.raises(GenerationError, match="collides"):
+        generate(simple_spec(), name, tmp_path / "output")
+
+
+def sdk_transport(status, data=None, empty=False):
+    """Run the real SDK fetch method with a fake aiohttp transport; no sockets are opened."""
+    provider = MagicMock()
+    provider.status = status
+    provider.ok = True
+    provider.headers = {} if empty else {"Content-Type": "application/json"}
+    provider.json = AsyncMock(return_value=data)
+    provider.text = AsyncMock(return_value="")
+    manager = AsyncMock()
+    manager.__aenter__.return_value = provider
+    sdk = ExecutionContext(auth={})
+    sdk._session = MagicMock()
+    sdk._session.request.return_value = manager
+    return sdk
+
+
+@pytest.mark.asyncio
+async def test_json_null_body_is_sent_over_the_real_sdk_transport(tmp_path):
+    spec = simple_spec()
+    spec["paths"]["/items/{id}"]["get"]["requestBody"] = {
+        "required": True,
+        "content": {"application/json": {"schema": {"type": "string", "nullable": True, "example": None}}},
+    }
+    output = tmp_path / "generated"
+    generate(spec, "null-body", output)
+    _, integration = load_generated(output)
+    sdk = sdk_transport(200, "ok")
+    result = await integration.execute_action("get_item", {"id": "item-1", "body": None}, sdk)
+    assert result.type == ResultType.ACTION
+    wire = sdk._session.request.call_args.kwargs
+    assert wire["data"] == b"null"
+    assert wire["headers"]["Content-Type"] == "application/json"
+
+
+@pytest.mark.asyncio
+async def test_empty_202_response_is_accepted_through_the_real_sdk(tmp_path):
+    spec = simple_spec()
+    spec["paths"]["/items/{id}"]["get"]["responses"] = {"202": {"description": "Accepted without a body"}}
+    output = tmp_path / "generated"
+    generate(spec, "empty-body", output)
+    _, integration = load_generated(output)
+    result = await integration.execute_action("get_item", {"id": "item-1"}, sdk_transport(202, empty=True))
+    assert result.type == ResultType.ACTION
+    assert result.result.data == {"result": None}
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda spec: spec.update(info=None),
+        lambda spec: spec.update(components=None),
+        lambda spec: spec["paths"]["/items/{id}"]["get"]["parameters"][0].update(required="true"),
+        lambda spec: spec["paths"]["/items/{id}"]["get"]["parameters"][0]["schema"].update(required=None),
+    ],
+)
+def test_malformed_documents_raise_expected_generation_errors(tmp_path, mutation):
+    spec = simple_spec()
+    mutation(spec)
+    with pytest.raises(GenerationError):
+        generate(spec, "example-api", tmp_path / "output")
+    assert not (tmp_path / "output").exists()
+
+
+def test_explicit_null_workflow_actions_do_not_generate_all_operations(spec, tmp_path):
+    with pytest.raises(GenerationError, match="actions"):
+        generate(spec, "example-api", tmp_path / "output", {"actions": None})
+
+
+def test_payload_ref_fields_and_named_schema_properties_are_not_references(tmp_path):
+    spec = simple_spec()
+    spec["components"] = {"schemas": {"Text": {"type": "string"}}}
+    payload = {"$ref": "opaque-provider-value", "example": "text"}
+    result_schema = {
+        "type": "object",
+        "properties": {
+            "$ref": {"type": "string"},
+            "example": {"$ref": "#/components/schemas/Text"},
+        },
+        "required": ["$ref", "example"],
+        "default": payload,
+        "enum": [payload],
+    }
+    spec["paths"]["/items/{id}"]["get"]["responses"]["200"]["content"]["application/json"] = {
+        "schema": result_schema,
+        "example": payload,
+    }
+    config = generate(spec, "reference-example", tmp_path / "generated")
+    result = config["actions"]["get_item"]["output_schema"]["properties"]["result"]
+    assert result["example"] == payload
+    assert result["default"] == payload
+    assert result["enum"] == [payload]
+    assert result["properties"]["example"] == {"type": "string"}
+
+
+def test_failed_staging_write_leaves_no_partial_integration(tmp_path, monkeypatch):
+    original_write = Path.write_text
+
+    def fail_config(path, *args, **kwargs):
+        if path.name == "config.json" and path.parent.name.startswith(".openapi-stage-"):
+            raise OSError("simulated disk write failure")
+        return original_write(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_config)
+    with pytest.raises(OSError, match="disk write failure"):
+        generate(simple_spec(), "disk-example", tmp_path / "output")
+    assert not (tmp_path / "output").exists()
+    assert not list(tmp_path.glob(".openapi-stage-*"))
+
+
+@pytest.mark.parametrize("location", ["output", "body"])
+def test_optional_flag_is_rejected_outside_parameter_bindings(spec, workflow, tmp_path, location):
+    action = workflow["actions"]["create_customer_invoice"]
+    binding = action["outputs"]["invoice_id"] if location == "output" else action["steps"][1]["arguments"]["body"]
+    binding["optional"] = True
+    with pytest.raises(GenerationError, match="optional"):
+        generate(spec, "example-api", tmp_path / "output", workflow)
+
+
+@pytest.mark.parametrize("location", ["integration", "action"])
+def test_invalid_display_names_are_rejected_before_emission(spec, workflow, tmp_path, location):
+    metadata = workflow if location == "integration" else workflow["actions"]["create_customer_invoice"]
+    metadata["display_name"] = None
+    with pytest.raises(GenerationError, match="display_name"):
+        generate(spec, "example-api", tmp_path / "output", workflow)
+    assert not (tmp_path / "output").exists()
 
 
 def test_bitly_recipe_builds_and_runs_offline(tmp_path):

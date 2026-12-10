@@ -20,6 +20,11 @@ API or upload the output. See the [OpenAPI generator guide](docs/OPENAPI_GENERAT
 installation, workflow syntax, supported features, failure behavior, and implementation details.
 The [Bitly example](examples/openapi/bitly) includes a complete local build and offline demonstration.
 
+The tool reduces repeated endpoint, schema, and test setup work. It creates action configuration
+and request code from the same reviewed contract, and lets authors regenerate and review a diff
+when that contract changes. API research, action design, independent tests, and live verification
+remain author responsibilities. See [why to use it and when it fits](docs/OPENAPI_GENERATOR.md#why-use-this-tool).
+
 ## What's Included
 
 | File | Description |
