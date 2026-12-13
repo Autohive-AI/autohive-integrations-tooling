@@ -498,6 +498,195 @@ def test_explicit_null_workflow_actions_do_not_generate_all_operations(spec, tmp
         generate(spec, "example-api", tmp_path / "output", {"actions": None})
 
 
+@pytest.mark.parametrize(
+    "filters,expected",
+    [
+        ({"include": {"tags": ["Missing", "Customers"]}}, {"search_customers"}),
+        ({"include": {"methods": ["GET", "DELETE"]}}, {"search_customers"}),
+        ({"include": {"paths": ["/customers", "/absent/*"]}}, {"search_customers"}),
+        ({"include": {"operation_ids": ["searchCustomers"]}}, {"search_customers"}),
+        ({"exclude": {"deprecated": True}}, {"search_customers"}),
+        ({"include": {"deprecated": False}}, {"search_customers"}),
+        ({"include": {"tags": ["Customers"], "methods": ["GET"]}}, {"search_customers"}),
+        ({"exclude": {"methods": ["POST"], "paths": ["/absent/*"]}}, {"search_customers"}),
+        ({"include": {"paths": ["/*"]}, "exclude": {"tags": ["Invoices"]}}, {"search_customers"}),
+    ],
+)
+def test_endpoint_filters_select_operations(spec, tmp_path, filters, expected):
+    spec["paths"]["/customers"]["get"]["tags"] = ["Customers"]
+    spec["paths"]["/invoices"]["post"].update(tags=["Invoices"], deprecated=True)
+    config = generate(spec, "filtered-api", tmp_path / "output", {"endpoint_filters": filters})
+    assert set(config["actions"]) == expected
+
+
+def test_empty_endpoint_filters_generate_all_operations(spec, tmp_path):
+    config = generate(spec, "filtered-api", tmp_path / "output", {"endpoint_filters": {}})
+    assert set(config["actions"]) == {"search_customers", "create_invoice"}
+
+
+def test_endpoint_filters_do_not_enable_unsupported_deprecated_operations(spec, tmp_path):
+    spec["paths"]["/invoices"]["post"]["deprecated"] = True
+    with pytest.raises(GenerationError, match="Deprecated operations must be excluded"):
+        generate(spec, "filtered-api", tmp_path / "output", {"endpoint_filters": {"include": {"deprecated": True}}})
+    assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        None,
+        False,
+        [],
+        {"unknown": {}},
+        {"include": None},
+        {"include": {"summary": ["text"]}},
+        {"include": {"methods": "GET"}},
+        {"include": {"methods": ["get"]}},
+        {"include": {"tags": []}},
+        {"include": {"paths": [""]}},
+        {"exclude": {"operation_ids": [1]}},
+        {"exclude": {"deprecated": "true"}},
+        {"exclude": {"deprecated": 1}},
+    ],
+)
+def test_invalid_endpoint_filters_fail_before_output(spec, tmp_path, filters):
+    with pytest.raises(GenerationError):
+        generate(spec, "filtered-api", tmp_path / "output", {"endpoint_filters": filters})
+    assert not (tmp_path / "output").exists()
+
+
+def test_endpoint_filters_reject_cli_operation_selection(spec, tmp_path):
+    with pytest.raises(GenerationError, match="Use --operation or endpoint_filters"):
+        generate(spec, "filtered-api", tmp_path / "output", {"endpoint_filters": {}}, selected=["searchCustomers"])
+
+
+def test_endpoint_filters_no_matches_fail_before_output(spec, tmp_path):
+    filters = {"include": {"tags": ["Missing"], "methods": ["GET"]}}
+    with pytest.raises(GenerationError, match="No operations selected"):
+        generate(spec, "filtered-api", tmp_path / "output", {"endpoint_filters": filters})
+    assert not (tmp_path / "output").exists()
+
+
+def test_endpoint_filters_include_fields_use_and(spec, tmp_path):
+    spec["paths"]["/invoices"]["post"]["tags"] = ["Invoices"]
+    filters = {"include": {"tags": ["Invoices"], "methods": ["GET"]}}
+    with pytest.raises(GenerationError, match="No operations selected"):
+        generate(spec, "filtered-api", tmp_path / "output", {"endpoint_filters": filters})
+
+
+@pytest.mark.parametrize("filters", [{"include": {}, "exclude": {}}, {"include": {"paths": ["/invoices"]}}])
+def test_endpoint_filters_preserve_converted_nullable_inputs(spec, workflow, tmp_path, filters):
+    body = spec["paths"]["/invoices"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    body["properties"]["amount"]["nullable"] = True
+    workflow["endpoint_filters"] = filters
+    config = generate(spec, "filtered-api", tmp_path / "output", workflow)
+    inputs = config["actions"]["create_invoice"]["input_schema"]["properties"]
+    assert inputs["body"]["properties"]["amount"]["type"] == ["number", "null"]
+
+
+def test_endpoint_filters_path_patterns_are_case_sensitive_and_only_star_is_special(tmp_path):
+    for index, pattern in enumerate(["/Items/*", "/items/?", "/items/[id]"]):
+        with pytest.raises(GenerationError, match="No operations selected"):
+            generate(
+                simple_spec(),
+                "filtered-api",
+                tmp_path / str(index),
+                {"endpoint_filters": {"include": {"paths": [pattern]}}},
+            )
+
+
+@pytest.mark.asyncio
+async def test_endpoint_filters_keep_explicit_chain_and_automatic_actions(spec, workflow, tmp_path):
+    workflow["endpoint_filters"] = {"include": {"methods": ["GET"]}, "exclude": {"methods": ["POST"]}}
+    original = copy.deepcopy(workflow)
+    output = tmp_path / "output"
+    config = generate(spec, "filtered-api", output, workflow)
+    assert set(config["actions"]) == {"search_customers", "create_customer_invoice"}
+    assert workflow == original
+    _, integration = load_generated(output)
+    ctx = context(response({"items": [{"id": "customer-7"}]}), response({"id": "invoice-9"}, 201))
+    result = await integration.execute_action(
+        "create_customer_invoice", {"email": "person@example.com", "amount": 3}, ctx
+    )
+    assert result.type == ResultType.ACTION
+    assert ctx.fetch.await_count == 2
+    auto_ctx = context(response({"items": []}))
+    auto_result = await integration.execute_action("search_customers", {"email": "person@example.com"}, auto_ctx)
+    assert auto_result.type == ResultType.ACTION
+    assert auto_result.result.data == {"result": {"items": []}}
+    completed = subprocess.run(
+        [sys.executable, "-m", "pytest", str(output / "tests"), "-q"],
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_endpoint_filters_with_no_matches_keep_explicit_actions(spec, workflow, tmp_path):
+    workflow["endpoint_filters"] = {"include": {"methods": ["DELETE"]}}
+    config = generate(spec, "filtered-api", tmp_path / "output", workflow)
+    assert set(config["actions"]) == {"create_customer_invoice"}
+
+
+def test_explicit_action_overrides_automatic_name(spec, workflow, tmp_path):
+    workflow["endpoint_filters"] = {}
+    workflow["actions"]["search_customers"] = workflow["actions"].pop("create_customer_invoice")
+    config = generate(spec, "filtered-api", tmp_path / "output", workflow)
+    assert set(config["actions"]) == {"search_customers", "create_invoice"}
+    assert set(config["actions"]["search_customers"]["output_schema"]["properties"]) == {"invoice_id"}
+
+
+def test_endpoint_filters_reject_automatic_name_collisions(spec, tmp_path):
+    spec["paths"]["/invoices"]["post"]["operationId"] = "search_customers"
+    with pytest.raises(GenerationError, match="Action name collision"):
+        generate(spec, "filtered-api", tmp_path / "output", {"endpoint_filters": {}})
+
+
+def test_endpoint_filters_skip_unsupported_unselected_operations(spec, tmp_path):
+    spec["paths"]["/invoices"]["post"]["requestBody"]["content"] = {"multipart/form-data": {}}
+    generate(spec, "filtered-api", tmp_path / "output", {"endpoint_filters": {"include": {"methods": ["GET"]}}})
+    with pytest.raises(GenerationError):
+        generate(spec, "all-api", tmp_path / "all", {"endpoint_filters": {}})
+    assert not (tmp_path / "all").exists()
+
+
+def test_endpoint_filters_require_operation_ids_only_for_selected_endpoints(spec, tmp_path):
+    del spec["paths"]["/invoices"]["post"]["operationId"]
+    generate(spec, "filtered-api", tmp_path / "output", {"endpoint_filters": {"include": {"methods": ["GET"]}}})
+    with pytest.raises(GenerationError, match="Missing operationId: post /invoices"):
+        generate(spec, "all-api", tmp_path / "all", {"endpoint_filters": {}})
+
+
+@pytest.mark.parametrize("pattern", ["/items/{id}", "/items/*"])
+def test_endpoint_path_filters_match_literal_braces_and_wildcards(tmp_path, pattern):
+    config = generate(
+        simple_spec(), "filtered-api", tmp_path / "output", {"endpoint_filters": {"include": {"paths": [pattern]}}}
+    )
+    assert set(config["actions"]) == {"get_item"}
+
+
+def test_endpoint_filters_cli_loads_yaml(spec, tmp_path):
+    workflow_file = tmp_path / "workflow.yaml"
+    workflow_file.write_text("endpoint_filters:\n  include:\n    methods: [GET]\n", encoding="utf-8")
+    output = tmp_path / "output"
+    result = CliRunner().invoke(
+        app,
+        [
+            "generate-openapi",
+            str(EXAMPLES / "customers.openapi.yaml"),
+            "--name",
+            "filtered-api",
+            "--output",
+            str(output),
+            "--workflow",
+            str(workflow_file),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert set(json.loads((output / "config.json").read_text())["actions"]) == {"search_customers"}
+
+
 def test_payload_ref_fields_and_named_schema_properties_are_not_references(tmp_path):
     spec = simple_spec()
     spec["components"] = {"schemas": {"Text": {"type": "string"}}}

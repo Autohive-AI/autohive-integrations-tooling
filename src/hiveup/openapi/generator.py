@@ -528,6 +528,54 @@ def validate_arguments(bindings, operation, inputs, steps):
     )
 
 
+def validate_endpoint_filters(filters):
+    keys(filters, {"include", "exclude"}, "endpoint_filters")
+    for group, rules in filters.items():
+        keys(rules, {"tags", "methods", "paths", "operation_ids", "deprecated"}, f"endpoint_filters.{group}")
+        for field, values in rules.items():
+            if field == "deprecated":
+                require(type(values) is bool, f"endpoint_filters.{group}.deprecated must be a boolean.")
+                continue
+            require(
+                isinstance(values, list)
+                and values
+                and all(isinstance(value, str) and value.strip() for value in values),
+                f"endpoint_filters.{group}.{field} must be a nonempty list of nonempty strings.",
+            )
+            if field == "methods":
+                require(
+                    all(
+                        value in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"}
+                        for value in values
+                    ),
+                    "Endpoint filter methods must use uppercase HTTP method names.",
+                )
+
+
+def endpoint_matches(filters, path, method, operation):
+    def matches(field, values):
+        if field == "tags":
+            tags = operation.get("tags", [])
+            require(
+                isinstance(tags, list) and all(isinstance(tag, str) for tag in tags), "Operation tags must be strings."
+            )
+            return any(tag in values for tag in tags)
+        if field == "methods":
+            return method.upper() in values
+        if field == "paths":
+            # Only '*' is special. OpenAPI path braces and other characters are literal.
+            return any(re.fullmatch(re.escape(pattern).replace(r"\*", ".*"), path) for pattern in values)
+        if field == "operation_ids":
+            return operation.get("operationId") in values
+        deprecated = operation.get("deprecated", False)
+        require(type(deprecated) is bool, "Operation deprecated must be a boolean.")
+        return deprecated == values
+
+    return all(matches(field, values) for field, values in filters.get("include", {}).items()) and not any(
+        matches(field, values) for field, values in filters.get("exclude", {}).items()
+    )
+
+
 def automatic_action(operation_id, operation, description):
     properties, required, bindings = {}, [], {}
     for parameter in operation["parameters"]:
@@ -816,13 +864,18 @@ def generate(spec, name, output, workflow=None, selected=None):
         "MVP supports OpenAPI 3.0.x only.",
     )
     workflow = {} if workflow is None else workflow
-    keys(workflow, {"actions", "description", "display_name", "version"}, "workflow")
+    keys(workflow, {"actions", "description", "display_name", "version", "endpoint_filters"}, "workflow")
+    has_filters = "endpoint_filters" in workflow
+    if has_filters:
+        validate_endpoint_filters(workflow["endpoint_filters"])
+        require(selected is None, "Use --operation or endpoint_filters, not both.")
     require(not selected or not workflow.get("actions"), "Use --operation or workflow actions, not both.")
     require(
         not output.exists() and not output.is_symlink(),
         f"Output already exists: {output}. Generate into a new directory and review the diff.",
     )
     indexed = {}
+    automatic_ids = []
     require(isinstance(spec.get("paths"), dict), "OpenAPI paths must be an object.")
     for path, item in spec.get("paths", {}).items():
         require(isinstance(item, dict) and "$ref" not in item, "Path item references are unsupported.")
@@ -831,12 +884,15 @@ def generate(spec, name, output, workflow=None, selected=None):
                 continue
             operation = item[method]
             require(isinstance(operation, dict), "OpenAPI operations must be objects.")
+            matched = has_filters and endpoint_matches(workflow["endpoint_filters"], path, method, operation)
             operation_id = operation.get("operationId")
-            if not operation_id and (selected is not None or workflow.get("actions")):
+            if not operation_id and not matched and (has_filters or selected is not None or workflow.get("actions")):
                 continue
             require(isinstance(operation_id, str) and operation_id, f"Missing operationId: {method} {path}")
             require(operation_id not in indexed, f"Duplicate operationId: {operation_id}")
             indexed[operation_id] = (path, item, method, operation)
+            if matched:
+                automatic_ids.append(operation_id)
     raw_actions = workflow.get("actions")
     if "actions" in workflow:
         require(isinstance(raw_actions, dict) and raw_actions, "Workflow actions must be a nonempty object.")
@@ -852,7 +908,8 @@ def generate(spec, name, output, workflow=None, selected=None):
                 )
                 wanted.append(step["operation"])
     else:
-        wanted = list(indexed) if selected is None else selected
+        wanted = [] if has_filters else list(indexed) if selected is None else selected
+    wanted = [*wanted, *automatic_ids]
     require(wanted, "No operations selected.")
     operations = {}
     for operation_id in sorted(set(wanted)):
@@ -868,13 +925,19 @@ def generate(spec, name, output, workflow=None, selected=None):
             "components": {"securitySchemes": dereference(components.get("securitySchemes", {}), spec, named_map=True)},
         }
         operations[operation_id] = operation_model(auth_spec, path, merged, method, resolved)
-    if raw_actions is None:
-        raw_actions = {}
-        for operation_id in sorted(operations):
-            action_name = identifier(operation_id)
-            require(action_name not in raw_actions, f"Action name collision: {action_name}")
+    explicit_actions = {} if raw_actions is None else raw_actions
+    automatic_ids = automatic_ids if has_filters else list(operations) if raw_actions is None else []
+    raw_actions = {}
+    automatic_names = set()
+    for operation_id in sorted(automatic_ids):
+        action_name = identifier(operation_id)
+        require(action_name not in automatic_names, f"Action name collision: {action_name}")
+        automatic_names.add(action_name)
+        if action_name not in explicit_actions:
             description = indexed[operation_id][3].get("summary") or f"Call {operation_id}."
             raw_actions[action_name] = automatic_action(operation_id, operations[operation_id], description)
+    automatic_names -= explicit_actions.keys()
+    raw_actions.update(explicit_actions)
     config = {
         "name": name,
         "display_name": workflow.get("display_name", name.replace("-", " ").title()),
@@ -921,7 +984,7 @@ def generate(spec, name, output, workflow=None, selected=None):
             isinstance(display_name, str) and display_name.strip(), "Action display_name must be a nonempty string."
         )
         # Automatic actions already have converted Draft4 schemas (including nullable type arrays).
-        inputs = raw["input_schema"] if workflow.get("actions") is None else schema(raw.get("input_schema", {}))
+        inputs = raw["input_schema"] if name_ in automatic_names else schema(raw.get("input_schema", {}))
         require(inputs.get("type") == "object", "Action inputs must be an object schema.")
         step_schemas = {}
         empty_schemas = []

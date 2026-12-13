@@ -92,7 +92,7 @@ hiveup generate-openapi examples/openapi/customers.openapi.yaml \
 Activate your environment first, or use its full executable path from the install section.
 In PowerShell, put the command on one line instead of using the Bash line continuations.
 
-Repeat `--operation` to select more endpoints. Without `--operation` or workflow actions,
+Repeat `--operation` to select more endpoints. Without `--operation`, workflow actions, or endpoint filters,
 the command generates an action for every operation. Generation never executes those actions.
 Use an explicit selection when preparing a provider integration.
 
@@ -108,7 +108,7 @@ Name collisions require an explicit workflow.
 | `spec` | Required local JSON or YAML file. URLs are not fetched. |
 | `--name` | Required lowercase integration name, with hyphens between words. Python built-ins, standard modules, and runtime helper names are reserved. |
 | `--output`, `-o` | Required new output directory. It must not already exist. |
-| `--operation` | Include an `operationId`. Repeat to select several. |
+| `--operation` | Include an `operationId`. Repeat to select several. Cannot be combined with workflow actions or `endpoint_filters`. |
 | `--workflow` | Local JSON/YAML file defining actions. Cannot be combined with `--operation`. |
 
 Exit code `0` means files were written. Exit code `1` means the source, supported-feature
@@ -119,6 +119,61 @@ Files with a `.json` extension use the strict JSON parser. Other filenames use s
 parsing with YAML 1.2 boolean and number rules. Duplicate keys are rejected, including a
 numeric YAML status and a quoted status that both become the same JSON key. Non-finite
 numbers and YAML timestamps are rejected. Quote date examples to keep them as strings.
+
+## Select endpoint actions with filters
+
+Add `endpoint_filters` to a workflow file to generate automatic actions alongside any
+explicit actions. No enable flag is needed. For example:
+
+```yaml
+endpoint_filters:
+  include:
+    tags: [Users, Bitlinks]
+    methods: [GET, POST]
+  exclude:
+    operation_ids: [deleteBitlink]
+    paths: ['/v4/internal/*']
+    deprecated: true
+```
+
+Pass this file with `--workflow`. Tags depend on the provider's OpenAPI document.
+Each operation gets one automatic action with inputs and request bindings from OpenAPI,
+and its response body under `result`. Automatic actions use snake_case operation IDs.
+
+Both `include` and `exclude` accept these fields:
+
+| Field | Value | Match rule |
+| --- | --- | --- |
+| `tags` | Nonempty list of strings | At least one operation tag matches exactly. Untagged operations do not match. |
+| `methods` | Nonempty list of uppercase HTTP methods | The method matches one listed value. |
+| `paths` | Nonempty list of path patterns | The OpenAPI path matches one pattern. `*` matches zero or more characters, including `/`. All other characters, including `{id}`, are literal. |
+| `operation_ids` | Nonempty list of strings | The `operationId` matches one listed value exactly. |
+| `deprecated` | Boolean | The operation's deprecated status matches. An omitted status means `false`. |
+
+Matching is case-sensitive. Include fields combine with AND; values within each list
+combine with OR. Any matching exclude field removes the endpoint from automatic selection.
+Omitted or empty `include` includes every operation before exclusions. Omitted or empty
+`exclude` excludes nothing. Unknown fields, invalid types, empty lists, and empty strings fail.
+
+Selection rules:
+
+- `endpoint_filters: {}` generates all endpoint actions, plus any explicit actions.
+- With filters present, generate matching endpoint actions, plus any explicit actions.
+- With only `actions` present, generate only those explicit actions.
+- With neither field present, keep the default: generate all operations, or those selected by `--operation`.
+
+Filters do not remove explicit actions or operations used by their steps. An explicit action
+replaces an automatic action with the same name. Different names create separate actions,
+even when they call the same operation. Collisions between automatic action names fail.
+Explicit actions still use the full workflow syntax below; single-call shorthand is not supported.
+
+If nothing matches and no explicit actions remain, generation fails. Selected endpoints
+must have an `operationId` and fit the supported subset. Generation reports unsupported
+selected operations instead of silently skipping them. Unselected operation bodies and
+schemas are not resolved. Duplicate operation IDs still fail document indexing.
+Deprecated selected operations remain unsupported; use `exclude: {deprecated: true}`
+to remove them from automatic selection.
+`--operation` cannot be combined with `endpoint_filters`, including an empty filter object.
 
 ## Chain API calls within one action
 
@@ -171,7 +226,7 @@ actions:
         from: steps.create_invoice.body.id
 ```
 
-Top-level workflow fields are `actions`, `description`, `display_name`, and `version`.
+Top-level workflow fields are `actions`, `description`, `display_name`, `version`, and `endpoint_filters`.
 The version defaults to `1.0.0` and must use `MAJOR.MINOR.PATCH`.
 An action accepts `description`, `display_name`, `input_schema`, `steps`, and `outputs`.
 Description, input schema, nonempty steps, and explicit nonempty outputs are required.
