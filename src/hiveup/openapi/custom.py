@@ -86,9 +86,13 @@ def prepare_custom(workflow, module, load_document):
         )
         options = action["python"]
         require(
-            isinstance(options, dict) and set(options) == {"file", "handler", "contract", "tests"},
+            isinstance(options, dict)
+            and set(options) - {"security_scheme"} == {"file", "handler", "contract", "tests"},
             "Python actions require file, handler, contract and tests.",
         )
+        if "security_scheme" in options:
+            scheme = options["security_scheme"]
+            require(isinstance(scheme, str) and scheme.strip(), "Python security_scheme must name an OpenAPI scheme.")
         description = action.get("description")
         display = action.get("display_name", name.replace("_", " ").title())
         require(

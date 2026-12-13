@@ -26,8 +26,9 @@ Example chained-action inputs:
 The local recipe is in `examples/openapi/bitly`.
 It contains a selected snapshot of the [official OpenAPI spec](https://dev.bitly.com/v4/v4.json),
 the workflow, independent request tests, and an offline demonstration script.
-The spec records the source SHA-256. Only operation selection and offline examples were added.
-The API schemas retain their published constraints.
+The spec records the source SHA-256. The recipe adds offline examples and checks for
+a valid Bitlink path and a nonblank destination. The chain rejects incomplete expansion
+results before it requests analytics.
 
 The build recipe copies the Bitly icon included with the example. The automated tests do not make live API calls.
 The local demonstration uses mocked HTTP responses and does not need credentials.

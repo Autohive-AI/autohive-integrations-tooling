@@ -55,8 +55,9 @@ These automated tests do not verify live API behavior.
 
 `openapi.json` contains three operations selected from
 [Bitly's official specification](https://dev.bitly.com/v4/v4.json).
-The selection retains the referenced components and published schema constraints.
-Two response examples were added for offline test generation.
+The recipe retains the referenced components and adds two offline response examples.
+Version `1.0.2` adds local checks for the Bitlink path and a nonblank expansion destination.
+The chain checks the destination before it requests analytics.
 The `x-autohive-source` field records the source URL and SHA-256 of the original download.
 
 To prepare a new snapshot, download the official document and use a new output file:
@@ -76,7 +77,9 @@ The generated integration uses a custom `access_token` credential.
 [Bitly supports generic bearer tokens](https://dev.bitly.com/docs/getting-started/authentication/).
 The MVP does not create a platform OAuth connection.
 
-Use Bitlinks in `domain/hash` form. Full URLs are rejected.
+Use a dotted domain and one hash segment, for example `bit.ly/abc-123`.
+The hash accepts ASCII letters, digits, periods, underscores, hyphens and tildes.
+Full URLs, extra path segments, query strings, fragments and blank IDs are rejected.
 Supply `unit` and `units` for click actions. Use `day` and `-1` for the existing integration's usual defaults.
 The other nine actions in the existing Bitly integration remain outside this build.
 

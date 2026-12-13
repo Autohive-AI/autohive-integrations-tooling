@@ -42,7 +42,12 @@ def prepare(source):
                 collect(child)
 
     collect(result["paths"])
-    # These are offline test examples. They do not change the API schemas.
+    # The workflow also sends the expansion response ID as a path parameter.
+    result["components"]["parameters"]["Bitlink"]["schema"]["allOf"] = [
+        {"type": "string", "pattern": r"^(?!-|[^/]*(?:\.-|-\.|-/))(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z0-9-]{1,63}/"},
+        {"type": "string", "pattern": r"^[^/]+/(?!\.{1,2}$)[A-Za-z0-9._~-]+$(?!\n)"},
+    ]
+    result["components"]["schemas"]["ExpandedBitlink"]["properties"]["long_url"]["pattern"] = r"\S"
     examples = {
         "/expand": {"id": "bit.ly/example", "long_url": "https://example.com/"},
         "/bitlinks/{bitlink}/clicks/summary": {"total_clicks": 12, "unit": "day", "units": -1},
@@ -62,7 +67,7 @@ def main():
     result["x-autohive-source"] = {
         "url": SOURCE_URL,
         "sha256": hashlib.sha256(raw).hexdigest(),
-        "changes": "Selected three operations and referenced components. Added offline response examples only.",
+        "changes": "Selected three operations. Added examples and checks for Bitlink paths and nonblank destinations.",
     }
     with args.output.open("x", encoding="utf-8", newline="\n") as file:
         file.write(json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False) + "\n")

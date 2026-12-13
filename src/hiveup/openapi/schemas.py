@@ -5,6 +5,7 @@ import copy
 from jsonschema import Draft4Validator, SchemaError
 
 from .errors import GenerationError, require
+from .runtime import STRING_TRANSFORMS
 
 FILE_LIMIT = 16 * 1024 * 1024
 
@@ -194,8 +195,46 @@ def schema_child(value, part, allow_missing=False):
             if len(children) == 1 or all(child == children[0] for child in children):
                 return children[0]
             kinds = sorted(set().union(*(schema_types(child) for child in children)))
-            return {composition: children, "type": kinds[0] if len(kinds) == 1 else kinds}
+            # Distinct object branches may share the same field value. Exclusivity
+            # applies to the original objects and cannot be inferred for a child.
+            projected = "anyOf" if composition == "oneOf" else composition
+            return {projected: children, "type": kinds[0] if len(kinds) == 1 else kinds}
     return None
+
+
+def _string_candidates(model):
+    """Find a finite superset of source strings, or None for an open domain."""
+    if "enum" in model:
+        return [item for item in model["enum"] if isinstance(item, str)]
+    for branch in model.get("allOf", []):
+        values = _string_candidates(branch)
+        if values is not None:
+            return values
+    for key in ("oneOf", "anyOf"):
+        if key in model:
+            groups = [_string_candidates(branch) for branch in model[key]]
+            if None not in groups:
+                return [item for group in groups for item in group]
+    return None
+
+
+def transformed_string_schema(model, transform):
+    """Project constraints onto the result without changing validation of the source."""
+    convert = STRING_TRANSFORMS[transform]
+    # Trimming can shorten a value. Unicode case conversion can expand one character
+    # into several. A source pattern, format or exclusive choice may no longer hold.
+    bound = "maxLength" if transform == "trim" else "minLength"
+    result = {key: model[key] for key in ("type", "title", "description", bound) if key in model}
+    validator = Draft4Validator(model)
+    for key in ("default", "example"):
+        if isinstance(model.get(key), str) and validator.is_valid(model[key]):
+            result[key] = convert(model[key])
+    candidates = _string_candidates(model)
+    if candidates is not None:
+        values = [convert(item) for item in candidates if validator.is_valid(item)]
+        require(values, "Transformed reference has no valid source strings.")
+        result["enum"] = list(dict.fromkeys(values))
+    return result
 
 
 def aggregate_schema(value, path, limit):

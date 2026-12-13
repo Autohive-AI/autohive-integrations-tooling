@@ -8,6 +8,16 @@
         "name": "bitlink",
         "required": true,
         "schema": {
+          "allOf": [
+            {
+              "pattern": "^(?!-|[^/]*(?:\\.-|-\\.|-/))(?:[A-Za-z0-9-]{1,63}\\.)+[A-Za-z0-9-]{1,63}/",
+              "type": "string"
+            },
+            {
+              "pattern": "^[^/]+/(?!\\.{1,2}$)[A-Za-z0-9._~-]+$(?!\\n)",
+              "type": "string"
+            }
+          ],
           "type": "string"
         }
       },
@@ -133,6 +143,7 @@
             "type": "string"
           },
           "long_url": {
+            "pattern": "\\S",
             "type": "string"
           },
           "long_urls": {
@@ -575,7 +586,7 @@
     }
   ],
   "x-autohive-source": {
-    "changes": "Selected three operations and referenced components. Added offline response examples only.",
+    "changes": "Selected three operations. Added examples and checks for Bitlink paths and nonblank destinations.",
     "sha256": "6b5d027c435ae0f09b8535481c7bc246d308e6edb48b4b5366d81bfef9bcca8e",
     "url": "https://dev.bitly.com/v4/v4.json"
   }

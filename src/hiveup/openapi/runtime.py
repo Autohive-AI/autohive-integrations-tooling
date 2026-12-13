@@ -16,6 +16,7 @@ from jsonschema import Draft4Validator
 from yarl import URL
 
 FILE_LIMIT = 16 * 1024 * 1024
+STRING_TRANSFORMS = {"trim": str.strip, "lowercase": str.lower, "uppercase": str.upper}
 
 
 class WorkflowError(ValueError):
@@ -63,7 +64,7 @@ def resolve(binding, inputs, steps):
     if "transform" in binding:
         if not isinstance(value, str):
             raise WorkflowError("A string transform received a non-string value.")
-        value = {"trim": str.strip, "lowercase": str.lower, "uppercase": str.upper}[binding["transform"]](value)
+        value = STRING_TRANSFORMS[binding["transform"]](value)
     return value
 
 
@@ -266,6 +267,8 @@ async def request(context, operation, values, step):
             headers[name] = scalar(group[name])
     path = "" if "url" in values else operation["path"]
     for name, value in path_values.items():
+        if isinstance(value, str) and not value.strip():
+            raise WorkflowError("A path parameter must not be blank.")
         encoded = quote(scalar(value), safe="")
         if encoded in {".", ".."}:
             raise WorkflowError("Dot path segments are not supported.")
@@ -353,7 +356,8 @@ async def request(context, operation, values, step):
         "url" in values
         or "response_headers" in step
         or step.get("pagination", {}).get("mode") == "url"
-        or (auth and auth.get("environment"))
+        # SDK fetch can log the request URL and response body on HTTP errors.
+        or (auth and (auth["in"] == "query" or auth.get("environment")))
         # SDK fetch would add a bearer token even to an explicitly public endpoint.
         or (not auth and (context.auth or {}).get("auth_type") == "PlatformOauth2")
     ):
@@ -394,8 +398,15 @@ async def execute_step(context, operation, values, step):
         items, seen = [], set()
         if rule["mode"] == "page":
             query[rule["parameter"]] = rule["start"]
-        for _ in range(rule["max_pages"]):
-            response = await request(context, operation, values, step)
+        for page_index in range(rule["max_pages"]):
+            try:
+                response = await request(context, operation, values, step)
+            except HTTPError as exc:
+                # An expired continuation does not mean the original lookup was empty.
+                policy = step.get("on_http_error", {}).get(str(exc.status), {})
+                if page_index and "return" in policy:
+                    raise WorkflowError(f"Pagination failed (HTTP {exc.status}). Results are incomplete.") from None
+                raise
             page_items = field(response["body"], rule["items"])
             if not isinstance(page_items, list):
                 raise WorkflowError("Pagination items are missing.")

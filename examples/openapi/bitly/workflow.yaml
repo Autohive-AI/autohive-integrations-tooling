@@ -1,6 +1,6 @@
 display_name: Bitly Generated MVP
 description: Local Bitly MVP generated from the official OpenAPI spec. Three single-call actions and one chained action.
-version: 1.0.1
+version: 1.0.2
 actions:
   get_user:
     description: Get the authenticated Bitly user.
@@ -23,7 +23,7 @@ actions:
       properties:
         bitlink:
           type: string
-          pattern: '^[^\s/:]+/[^\s]+$'
+          pattern: '^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?/(?!\.{1,2}$)[A-Za-z0-9._~-]+$(?!\n)'
           example: bit.ly/example
       required: [bitlink]
       additionalProperties: false
@@ -56,7 +56,7 @@ actions:
       properties:
         bitlink:
           type: string
-          pattern: '^[^\s/:]+/[^\s]+$'
+          pattern: '^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?/(?!\.{1,2}$)[A-Za-z0-9._~-]+$(?!\n)'
           example: bit.ly/example
         unit:
           type: string
@@ -96,7 +96,7 @@ actions:
       properties:
         bitlink:
           type: string
-          pattern: '^[^\s/:]+/[^\s]+$'
+          pattern: '^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?/(?!\.{1,2}$)[A-Za-z0-9._~-]+$(?!\n)'
           example: bit.ly/example
         unit:
           type: string

@@ -405,9 +405,19 @@ dependency installation are unsupported. The handler receives the integration's
 existing SDK context. It does not inherit an operation's request bindings or error policy.
 
 With `endpoint_filters`, an explicit Python action replaces the automatic action with
-the same normalized name before schema resolution. If the names differ, exclude the
-unsupported operation from automatic selection. An explicit workflow step that still
+the same normalized name before schema resolution. HiveUp keeps the replaced operation's
+security requirements, including root security, OAuth scopes and explicit public access
+(`security: []`). If the names differ, exclude the unsupported operation from automatic
+selection. An explicit workflow step that still
 calls the operation requires a supported schema.
+
+A standalone Python action can request an OpenAPI security scheme by name. Set
+`security_scheme: ApiKey` inside `python`, alongside `file` and `handler`. The value
+must name an entry in `components.securitySchemes`. For an automatic replacement,
+an explicit scheme must agree with the operation. Conflicts fail generation.
+Other standalone Python actions keep the integration's existing authentication setup.
+The SDK validates configured credentials. The handler must read and apply credentials
+itself. Use the configured environment variables for environment-backed schemes.
 
 ### Review and regeneration
 
@@ -523,6 +533,10 @@ Steps run sequentially. A missing reference, invalid value, undeclared status, o
 HTTP error stops the action. Earlier calls are not undone. There is no rollback, compensation,
 parallel execution, arbitrary script, general loop, or custom transformation hook.
 Pagination and polling are bounded features with explicit rules, described below.
+Before each request, the workflow checks output bindings that became available from
+inputs or the preceding step. A missing required value stops subsequent requests, even
+when it is nested inside an output object. Explicit defaults still apply. String path
+parameters cannot be empty or contain only whitespace.
 
 The runtime sends a top-level JSON null as bytes because SDK 2.1 treats `json=None` as an
 absent body. Empty success responses may use the SDK's empty-string or null representation.
@@ -532,7 +546,9 @@ response to 16 MiB and each request including redirects to 30 seconds. Check ide
 before using writes.
 Unmapped errors expose the status, not the provider body. Explicit error mappings can expose
 selected scalar fields. Unexpected infrastructure exceptions may propagate. These policies
-do not suppress the SDK's own logging.
+do not suppress the SDK's own logging. Requests authenticated with query API keys use
+the restricted transport. This keeps keys and raw error bodies out of the SDK's request
+logs. These requests have no automatic retries. Upstream servers can still log URLs.
 
 ## Single-call shorthand
 
@@ -674,7 +690,7 @@ HTTPS host and path on port 443. No wildcards, root prefix, user information, fr
 in the configured prefix. Use only trusted hosts. Requests to a different authority
 drop all configured headers and credentials. Use a provider-issued preauthorized link
 for these requests. URL pagination, dynamic URLs, header capture, environment credentials
-and binary responses use the restricted transport.
+query API keys and binary responses use the restricted transport.
 
 ### Binary download redirects
 
@@ -798,6 +814,10 @@ outputs:
 Defaults apply to missing values, not explicit null. Transforms support `trim`, `lowercase`,
 and `uppercase` on string references. Field selection and renaming use ordinary output
 bindings. There is no expression language, arbitrary conversion code, or general branching.
+The output schema converts enum values, examples and defaults and removes duplicate enum
+values. It drops source patterns and formats. Trimming can reduce the minimum length.
+Unicode case conversion can exceed the original maximum length. HiveUp omits those
+bounds where needed. The original API request and response checks stay in effect.
 
 ## Explicit provider error mappings
 
@@ -816,12 +836,14 @@ are removed; each selected value is capped at 200 characters and the message at 
 Credential string values are redacted. Map only fields that are safe to expose. Missing
 or non-scalar fields are omitted. This remains an action error, not a successful result.
 The existing `return` policy remains restricted to expected 404/410 absence. Each status
-must use exactly one of `error` or `return`.
+must use exactly one of `error` or `return`. For pagination, only a first-page failure
+can return an empty result. A later failure stops the action with an error, even if the
+earlier pages contained no items. The action never reports partial data as complete.
 
 ## Generation history and later edits
 
 Every emitted Python file has a comment with the OpenAPI generator version and HiveUp
-package version. The current generator component version is `0.4.0`. Named sections identify
+package version. The current generator component version is `0.4.1`. Named sections identify
 runtime helpers, operation definitions, action handlers, and test code. Original text hashes
 are saved in `.hiveup-openapi.json`; keep that file unchanged.
 
@@ -877,7 +899,7 @@ missing optional field or a constraint that differs between the source and targe
 Run focused checks when changing this feature:
 
 ```bash
-python -m pytest tests/test_openapi_generator.py tests/test_openapi_features.py tests/test_openapi_env.py tests/test_openapi_iteration.py tests/test_openapi_urls.py tests/test_openapi_continuation.py tests/test_openapi_custom.py -q -o asyncio_default_fixture_loop_scope=function
+python -m pytest tests/test_openapi_generator.py tests/test_openapi_features.py tests/test_openapi_env.py tests/test_openapi_iteration.py tests/test_openapi_urls.py tests/test_openapi_continuation.py tests/test_openapi_custom.py tests/test_openapi_transforms.py -q -o asyncio_default_fixture_loop_scope=function
 ruff check --config ruff.toml src/hiveup/openapi tests/test_openapi_generator.py tests/test_openapi_features.py examples/openapi
 ruff format --check --config ruff.toml src/hiveup/openapi tests/test_openapi_generator.py tests/test_openapi_features.py examples/openapi
 ```

@@ -84,8 +84,22 @@ async def test_chain_uses_response_id_in_second_request(mock_context):
     ]
 
 
-@pytest.mark.parametrize("payload", [{"long_url": "https://example.com/"}, {"id": 123}, []])
-async def test_chain_stops_if_first_response_cannot_supply_id(payload, mock_context):
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"long_url": "https://example.com/"},
+        {"id": 123},
+        [],
+        {"id": "bit.ly/abc"},
+        {"id": "bit.ly/abc", "long_url": ""},
+        {"id": "bit.ly/abc", "long_url": "   "},
+        {"id": "", "long_url": "https://example.com/"},
+        {"id": "   ", "long_url": "https://example.com/"},
+        {"id": "bit.ly/", "long_url": "https://example.com/"},
+        {"id": "bit.ly/abc/extra", "long_url": "https://example.com/"},
+    ],
+)
+async def test_chain_stops_on_incomplete_expansion(payload, mock_context):
     mock_context.fetch.return_value = response(payload)
     result = await bitly_generated.execute_action(
         "expand_and_get_clicks", {"bitlink": "bit.ly/input", "unit": "day", "units": -1}, mock_context
@@ -117,6 +131,33 @@ async def test_second_call_http_error_stops_without_replaying_first_call(mock_co
 )
 async def test_invalid_inputs_prevent_http_calls(inputs, mock_context):
     result = await bitly_generated.execute_action("expand_and_get_clicks", inputs, mock_context)
+    assert result.type == ResultType.VALIDATION_ERROR
+    mock_context.fetch.assert_not_awaited()
+
+
+@pytest.mark.parametrize("action", ["expand_bitlink", "get_clicks_summary", "expand_and_get_clicks"])
+@pytest.mark.parametrize(
+    "bitlink",
+    [
+        "bit.ly/a/b",
+        "bit.ly/a?b",
+        "bit.ly/a#fragment",
+        "bit.ly/",
+        "bit.ly/a\n",
+        "bit.ly/..",
+        "bit.ly/a%2Fb",
+        "bit.ly/a b",
+        "bit.ly:443/a",
+        "bad..example/a",
+        "user@bit.ly/a",
+        "https://bit.ly/a",
+    ],
+)
+async def test_malformed_bitlinks_make_no_requests(action, bitlink, mock_context):
+    inputs = {"bitlink": bitlink}
+    if action != "expand_bitlink":
+        inputs.update(unit="day", units=1)
+    result = await bitly_generated.execute_action(action, inputs, mock_context)
     assert result.type == ResultType.VALIDATION_ERROR
     mock_context.fetch.assert_not_awaited()
 

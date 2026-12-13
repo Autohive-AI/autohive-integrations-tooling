@@ -5,11 +5,11 @@ import sys
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from autohive_integrations_sdk import FetchResponse, ResultType
+from autohive_integrations_sdk import ExecutionContext, FetchResponse, HTTPError, ResultType
 
 from hiveup.openapi import GenerationError, generate
 from hiveup.openapi.runtime import WorkflowError, checked_url, path_parts
-from test_openapi_features import api, object_schema, query
+from test_openapi_features import api, object_schema, paged_api, query
 from test_openapi_generator import context, load_generated, response
 
 pytestmark = pytest.mark.unit
@@ -205,6 +205,64 @@ def fake_response(status, headers, data=b""):
     manager = MagicMock()
     manager.__aenter__ = AsyncMock(return_value=result)
     return manager
+
+
+@pytest.mark.asyncio
+async def test_query_key_and_response_body_stay_out_of_errors_and_logs(tmp_path, monkeypatch, caplog, capsys):
+    spec = api()
+    spec["components"] = {"securitySchemes": {"Key": {"type": "apiKey", "in": "query", "name": "key"}}}
+    spec["security"] = [{"Key": []}]
+    generate(spec, "query-test", tmp_path / "out")
+    module, integration = load_generated(tmp_path / "out")
+    ctx = ExecutionContext(auth={"auth_type": "Custom", "credentials": {"api_key": "dummy-query-key"}})
+    session = MagicMock()
+    session.request.return_value = fake_response(403, {}, b'{"error": "private-body dummy-query-key"}')
+    manager = MagicMock()
+    manager.__aenter__ = AsyncMock(return_value=session)
+    monkeypatch.setattr(module.aiohttp, "ClientSession", MagicMock(return_value=manager))
+    result = await integration.execute_action("get_thing", {}, ctx)
+    assert result.type == ResultType.ACTION_ERROR
+    assert "HTTP 403" in result.result.message
+    session.request.assert_called_once()
+    assert session.request.call_args.kwargs["params"] == {"key": "dummy-query-key"}
+    assert session.request.call_args.kwargs["allow_redirects"] is False
+    captured = capsys.readouterr()
+    visible = captured.out + captured.err + caplog.text + str(result)
+    assert "dummy-query-key" not in visible
+    assert "private-body" not in visible
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["page", "cursor", "url"])
+@pytest.mark.parametrize("status", [404, 410])
+async def test_empty_policy_only_applies_to_first_page(tmp_path, monkeypatch, mode, status):
+    spec, config = paged_api("page" if mode == "page" else "cursor")
+    spec["paths"]["/items"]["get"]["responses"][str(status)] = {"description": "Missing or expired"}
+    action = config["actions"]["list_all"]
+    action["on_http_error"] = {str(status): {"return": {"found": False}}}
+    page = {"items": ["one"]}
+    if mode == "url":
+        action["pagination"] = {"mode": "url", "items": "items", "next": "next"}
+        # Empty pages with a next link still count as a successful page.
+        page = {"items": [], "next": NEXT}
+    elif mode == "cursor":
+        page["next"] = "next-page"
+    generate(spec, "paging-test", tmp_path / "out", config)
+    module, integration = load_generated(tmp_path / "out")
+    ctx = context()
+    fetch = AsyncMock(side_effect=[HTTPError(status, "private"), response(page), HTTPError(status, "private")])
+    if mode == "url":
+        monkeypatch.setattr(module, "restricted_fetch", fetch)
+    else:
+        ctx.fetch = fetch
+    first = await integration.execute_action("list_all", {}, ctx)
+    assert first.type == ResultType.ACTION
+    assert first.result.data == {"found": False}
+    second = await integration.execute_action("list_all", {}, ctx)
+    assert second.type == ResultType.ACTION_ERROR
+    assert f"HTTP {status}" in second.result.message and "incomplete" in second.result.message
+    assert "private" not in second.result.message
+    assert fetch.await_count == 3
 
 
 @pytest.mark.asyncio

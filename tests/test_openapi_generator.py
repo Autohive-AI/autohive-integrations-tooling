@@ -47,6 +47,41 @@ def response(data, status=200):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("use_default", [False, True])
+async def test_nested_output_checked_before_invoice_write(spec, workflow, tmp_path, use_default):
+    spec["components"]["schemas"]["Customer"]["properties"]["email"]["example"] = "a@example.com"
+    spec["components"]["schemas"]["Customer"]["example"] = {"id": "c", "email": "a@example.com"}
+    email = {"from": "steps.find_customer.body.items.0.email"}
+    if use_default:
+        email["default"] = "missing"
+    action = workflow["actions"]["create_customer_invoice"]
+    action["outputs"] = {"details": {"object": {"email": email, "invoice": action["outputs"]["invoice_id"]}}}
+    output = tmp_path / "generated"
+    generate(spec, "invoice-example", output, workflow)
+    _, integration = load_generated(output)
+    ctx = context(response({"items": [{"id": "c"}]}), response({"id": "i"}, 201))
+    result = await integration.execute_action("create_customer_invoice", {"email": "a", "amount": 5}, ctx)
+    if use_default:
+        assert result.result.data == {"details": {"email": "missing", "invoice": "i"}}
+        assert ctx.fetch.await_count == 2
+    else:
+        assert result.type == ResultType.ACTION_ERROR
+        assert ctx.fetch.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_blank_path_rejected_before_request(tmp_path):
+    output = tmp_path / "generated"
+    generate(simple_spec(), "item-api", output)
+    _, integration = load_generated(output)
+    ctx = context()
+    for value in ("", "  "):
+        result = await integration.execute_action("get_item", {"id": value}, ctx)
+        assert result.type == ResultType.ACTION_ERROR
+    ctx.fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_chain_maps_customer_id_and_amount_to_invoice(spec, workflow, tmp_path):
     output = tmp_path / "generated"
     generate(spec, "invoice-example", output, workflow)
@@ -180,7 +215,7 @@ async def test_path_encoding_optional_omission_and_scalar_serialization(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_bearer_and_query_auth(tmp_path):
+async def test_bearer_and_query_auth(tmp_path, monkeypatch):
     for index, definition in enumerate(
         [
             {"type": "http", "scheme": "bearer"},
@@ -192,17 +227,20 @@ async def test_bearer_and_query_auth(tmp_path):
         spec["security"] = [{"Auth": []}]
         output = tmp_path / f"generated-{index}"
         generate(spec, f"auth-example-{index}", output)
-        _, integration = load_generated(output)
+        module, integration = load_generated(output)
+        restricted = AsyncMock(return_value=response("ok"))
+        monkeypatch.setattr(module, "restricted_fetch", restricted)
         ctx = context(response("ok"))
         if index == 0:
             ctx.auth["credentials"] = {"access_token": "test-token"}
         result = await integration.execute_action("get_item", {"id": "a"}, ctx)
         assert result.type == ResultType.ACTION
-        kwargs = ctx.fetch.await_args.kwargs
         if index == 0:
-            assert kwargs["headers"] == {"Authorization": "Bearer test-token"}
+            restricted.assert_not_awaited()
+            assert ctx.fetch.await_args.kwargs["headers"] == {"Authorization": "Bearer test-token"}
         else:
-            assert kwargs["params"] == {"key": "test-credential"}
+            ctx.fetch.assert_not_awaited()
+            assert restricted.await_args.kwargs["params"] == {"key": "test-credential"}
 
 
 @pytest.mark.asyncio
@@ -821,7 +859,7 @@ def test_bitly_recipe_builds_and_runs_offline(tmp_path):
         check=False,
     )
     assert tested.returncode == 0, tested.stdout + tested.stderr
-    assert "29 passed" in tested.stdout
+    assert "72 passed" in tested.stdout
     assert (output / "icon.png").read_bytes() == (recipe / "icon.png").read_bytes()
 
 
