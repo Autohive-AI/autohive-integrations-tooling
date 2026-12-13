@@ -6,6 +6,7 @@ from pathlib import Path
 
 from hiveup.openapi import generate
 from hiveup.openapi.generator import load_document
+from hiveup.openapi.provenance import annotate_changes
 
 RECIPE = Path(__file__).resolve().parent
 REPOSITORY = RECIPE.parents[2]
@@ -24,6 +25,7 @@ def main():
     shutil.copyfile(RECIPE / "icon.png", args.output / "icon.png")
     with (args.output / "README.md").open("a", encoding="utf-8", newline="\n") as file:
         file.write("\n" + (RECIPE / "integration-notes.md").read_text(encoding="utf-8"))
+    annotate_changes(args.output)
     print(f"Built {args.output}. Run examples/openapi/bitly/run_local.py for an offline demonstration.")
 
 

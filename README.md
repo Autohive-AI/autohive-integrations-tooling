@@ -30,7 +30,8 @@ remain author responsibilities. See [why to use it and when it fits](docs/OPENAP
 | File | Description |
 |------|-------------|
 | `action.yml` | Composite GitHub Action for cross-repo integration validation ([usage](#usage-as-github-action)) |
-| `hiveup generate-openapi` | Generate SDK 2.1 integrations from OpenAPI 3.0 and optional chained workflows ([guide](docs/OPENAPI_GENERATOR.md)) |
+| `hiveup generate-openapi` | Generate SDK 2.1 integrations from OpenAPI 3.0/3.1, endpoint filters, and bounded workflows ([guide](docs/OPENAPI_GENERATOR.md)) |
+| `hiveup annotate-openapi-changes` | Add comments to sections changed after generation, using saved original hashes ([guide](docs/OPENAPI_GENERATOR.md#generation-history-and-later-edits)) |
 | `scripts/validate_integration.py` | Structure and config validation ([docs](scripts/docs/validate_integration.md)) |
 | `scripts/check_code.py` | Syntax, import, JSON, lint, format, security, dependency, and config sync checks ([docs](scripts/docs/check_code.md)) |
 | `scripts/check_imports.py` | Import availability checker ([docs](scripts/docs/check_imports.md)) |

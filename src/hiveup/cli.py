@@ -29,7 +29,7 @@ from hiveup.checks.structure import (
 )
 from hiveup.core.discovery import changed_integrations, discover_integrations, explicit_integrations
 from hiveup.core.results import CheckMessage, CheckResult, ValidationReport
-from hiveup.openapi.cli import generate_openapi
+from hiveup.openapi.cli import annotate_openapi_changes, generate_openapi
 from hiveup.packaging import PackageBuildError, build_package
 from hiveup.release import (
     ReleaseManifestError,
@@ -43,6 +43,7 @@ from hiveup.render.text import ANSI_ESCAPE, raw_output_without_messages, test_de
 
 app = typer.Typer(help="Developer CLI for Autohive integrations.", no_args_is_help=True)
 app.command("generate-openapi")(generate_openapi)
+app.command("annotate-openapi-changes")(annotate_openapi_changes)
 
 AUTH_TYPES = {"platform", "custom", "none"}
 PACKAGE_FILENAME_COMPONENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")

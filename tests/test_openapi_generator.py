@@ -248,7 +248,7 @@ def test_generation_is_reproducible_and_does_not_overwrite(spec, workflow, tmp_p
 @pytest.mark.parametrize(
     "mutation, message",
     [
-        (lambda s: s.update(openapi="3.1.0"), "3.0"),
+        (lambda s: s.update(openapi="3.2.0"), "3.0"),
         (lambda s: s["servers"][0].update(url="http://example.com"), "HTTPS"),
         (lambda s: s.update(security=[{"missing": []}]), "Unknown security"),
         (lambda s: s.update(security=[{}, {"Auth": []}]), "one required"),
@@ -265,12 +265,12 @@ def test_generation_is_reproducible_and_does_not_overwrite(spec, workflow, tmp_p
             "local",
         ),
         (
-            lambda s: s["paths"]["/items/{id}"]["get"]["parameters"][0].update(schema={"oneOf": [{"type": "string"}]}),
+            lambda s: s["paths"]["/items/{id}"]["get"]["parameters"][0].update(schema={"not": {"type": "string"}}),
             "Unsupported fields",
         ),
         (
             lambda s: s["paths"]["/items/{id}"]["get"].update(requestBody={"content": {"multipart/form-data": {}}}),
-            "application/json",
+            "supported type",
         ),
     ],
 )

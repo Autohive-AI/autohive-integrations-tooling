@@ -1,7 +1,7 @@
 # Generate integrations from OpenAPI
 
 `hiveup generate-openapi` creates an Autohive SDK 2.1 Python integration from a local
-OpenAPI 3.0 document. It uses fixed conversion rules and Python templates. Generation
+OpenAPI 3.0 or 3.1 document. It uses fixed conversion rules and Python templates. Generation
 does not call an AI model, download references, contact the provider API, or upload an integration.
 
 The OpenAPI document defines the API contract. An optional workflow file defines the
@@ -165,7 +165,7 @@ Selection rules:
 Filters do not remove explicit actions or operations used by their steps. An explicit action
 replaces an automatic action with the same name. Different names create separate actions,
 even when they call the same operation. Collisions between automatic action names fail.
-Explicit actions still use the full workflow syntax below; single-call shorthand is not supported.
+Explicit actions can use the single-call shorthand or full workflow syntax below.
 
 If nothing matches and no explicit actions remain, generation fails. Selected endpoints
 must have an `operationId` and fit the supported subset. Generation reports unsupported
@@ -226,10 +226,11 @@ actions:
         from: steps.create_invoice.body.id
 ```
 
-Top-level workflow fields are `actions`, `description`, `display_name`, `version`, and `endpoint_filters`.
+Top-level workflow fields are `actions`, `description`, `display_name`, `version`, `endpoint_filters`,
+`auth`, and `server_variables`. All additions are optional; existing workflows remain valid.
 The version defaults to `1.0.0` and must use `MAJOR.MINOR.PATCH`.
 An action accepts `description`, `display_name`, `input_schema`, `steps`, and `outputs`.
-Description, input schema, nonempty steps, and explicit nonempty outputs are required.
+For the full form, description, input schema, nonempty steps, and explicit nonempty outputs are required.
 Unknown workflow fields cause an error. Action names and step IDs must use snake_case.
 Step IDs must be unique within the action.
 
@@ -295,8 +296,9 @@ arguments:
 ```
 
 When the input is absent, that parameter is omitted. The generator does not insert
-schema defaults into requests. Optional body bindings are not supported; an explicit
-workflow can supply a body to an endpoint whose body is optional.
+schema defaults into requests. An optional API body can also bind a direct optional input
+with `optional: true`. Automatic and short-form actions omit an absent optional body.
+An explicitly supplied JSON null remains a JSON null.
 
 ## Authentication
 
@@ -321,7 +323,8 @@ Do not put real tokens into specs, workflows, examples, or generated source file
 The generated `auth.fields` schema validates the inner credentials object.
 Configured operations must share the same credential mapping. A public operation can
 coexist with a protected one, but the integration-level credential form still applies.
-Platform OAuth registration, token exchange, token refresh, and scope selection are outside this MVP.
+For platform OAuth, declare explicit metadata as shown below. The platform performs token
+exchange and refresh. This tool does not register a provider or implement an OAuth server.
 
 The config writer keeps `auth.type` before other auth properties. The platform's
 System.Text.Json polymorphic upload reader requires this order. Alphabetical sorting
@@ -394,50 +397,208 @@ and a fourth action that chains expansion with click-summary retrieval.
 
 ## Supported features and limits
 
-Supported features are OpenAPI 3.0.x; local nonrecursive `#/` references; one absolute HTTPS
-server per selected operation; operation/path server overrides; GET, POST, PUT, PATCH,
-DELETE, HEAD, and OPTIONS; scalar path/query/header parameters with standard styles;
-JSON request and response bodies; exact success status codes; and responses with no body.
+The generator accepts OpenAPI 3.0.x and a bounded OpenAPI 3.1 schema subset. It converts
+schemas to Draft 4 for SDK 2.1 validation. Support for a document version does not mean
+support for every feature of that version.
 
-Schemas support explicitly typed objects, arrays, strings, integers, numbers, and booleans,
-with normal constraints such as enum, required fields, bounds, and OpenAPI `nullable` conversion.
-JSON Schema `format` values remain annotations; email and date formats are not enforced.
-Only selected operations are converted, so unsupported schemas in unrelated operations
-do not normally prevent generation.
+| Area | Supported | Limits |
+| --- | --- | --- |
+| References | Local nonrecursive pointers and relative JSON/YAML file references | Referenced files must remain under the initial spec directory, including after symlink resolution. No remote downloads, recursion, `$ref` siblings, anchors, or dynamic references. Python callers must use `load_document` for file-relative references. |
+| Schemas | Typed objects, arrays, scalars, null, type unions, `allOf`, `oneOf`, `anyOf`, `const`, bounds, enums, normal constraints | No boolean schemas, `not`, conditionals, `unevaluatedProperties`, `dependentSchemas`, `prefixItems`, or custom dialects. Unsupported keywords fail. Composite schemas retain their validation rules; sample generation may require an example. |
+| Field direction | Omit `readOnly` fields from request schemas and `writeOnly` fields from response schemas | Required lists are adjusted for each view. Workflow input schemas remain explicit. |
+| Methods | GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS | No TRACE, callbacks, or deprecated selected operations. |
+| Parameters | Scalar path/header/query values; scalar arrays with form/spaceDelimited/pipeDelimited; flat query objects with form/deepObject | Path and header values remain scalar. Query objects must declare scalar properties and `additionalProperties: false`. deepObject requires `explode: true`; space/pipe arrays require `explode: false`. No cookie parameters, nested query structures, or allowReserved. |
+| Request bodies | JSON, form-encoded flat objects, multipart flat objects and files, raw binary files | Exactly one content type per request. Form fields are scalars or scalar arrays. Multipart also accepts file fields. No nested form objects or custom `encoding`. |
+| Responses | JSON, no body, or declared binary media | Exact success statuses only. Each status can have its own schema. A chain can reference a field only when it exists in every possible response, unless a default is supplied. An operation cannot mix JSON and binary success responses. No response links or form responses. |
+| Authentication | One API-key or bearer mapping; explicit platform OAuth metadata | No multiple required/alternative schemes, Basic auth, AWS signing, token endpoint code, or provider registration. |
+| Servers | One HTTPS server per selected operation; static variables or input-selected enum values | No arbitrary runtime URLs. Dynamic values must be safe URL labels from the spec enum. |
+| Files | Inline `{name, contentType, content}` objects, with base64 content | 16 MiB maximum decoded file size and total encoded multipart request body. No streaming, file URLs, resumable/chunked upload protocols, or SDK 3 File objects. Downloads use a separate byte transport with a 30-second timeout, no redirects, and no retries. |
 
-The MVP rejects OpenAPI 3.1, external/recursive references, YAML aliases and duplicate keys,
-composite schemas (`allOf`, `oneOf`, `anyOf`), `readOnly`/`writeOnly`, binary data, non-JSON
-content, cookie parameters, array/object parameters, server variables, wildcard success
-statuses, response links, callbacks, deprecated selected operations, and TRACE.
-Multiple successful responses for one operation must have the same schema, including
-schema annotations. Automatic action generation requires request bodies to be required;
-use an explicit workflow to supply an optional API body.
-
-The supported-subset checks are not a complete OpenAPI validator. Validate the provider
-contract separately if required. Review semantic details, missing auth declarations,
-provider-specific defaults, parameter encoding, permissions, and rate limits before release.
+JSON Schema formats remain annotations. The checks are not a complete OpenAPI validator.
+Validate the provider contract separately. Check the actual provider behavior, permissions,
+parameter encoding, defaults, and rate limits before release.
 
 ### Execution and errors
 
-Steps execute sequentially. A missing reference, invalid request/response value, undeclared
-status, or HTTP error stops the action. Earlier API calls are not undone. There is no
-rollback, compensation, polling, parallelism, condition, loop, automatic pagination,
-or custom transformation hook.
+Steps run sequentially. A missing reference, invalid value, undeclared status, or unmapped
+HTTP error stops the action. Earlier calls are not undone. There is no rollback, compensation,
+parallel execution, arbitrary script, general loop, or custom transformation hook.
+Pagination and polling are bounded features with explicit rules, described below.
 
-The runtime helper sends a top-level JSON `null` as explicit bytes because SDK 2.1 treats
-`json=None` as an absent request body. For a response that declares no body, it accepts the
-SDK's empty-string or null representation, including empty `202` responses.
+The runtime sends a top-level JSON null as bytes because SDK 2.1 treats `json=None` as an
+absent body. Empty success responses may use the SDK's empty-string or null representation.
+The tool adds no retry layer. JSON and upload calls retain SDK HTTP behavior; binary
+downloads use the byte transport described above. Check idempotency before using writes.
+Unmapped errors expose the status, not the provider body. Explicit error mappings can expose
+selected scalar fields. Unexpected infrastructure exceptions may propagate. These policies
+do not suppress the SDK's own logging.
 
-The generator adds no retry layer. The SDK's own HTTP behavior still applies. Check
-provider idempotency before using write operations. Unmapped HTTP errors include the
-HTTP status and omit provider response bodies and credentials. For chained actions the
-message also states that earlier steps may have completed. Unexpected infrastructure
-exceptions are allowed to propagate. Structured provider error details remain unsupported.
-The generated error message does not suppress the SDK's own transport logging.
+## Single-call shorthand
+
+Use one line per action when the endpoint defines its shape:
+
+```yaml
+actions:
+  current_user: {operation: getUser}
+  get_clicks: {operation: getClicksSummaryForBitlink}
+```
+
+Inputs, argument bindings, and output schemas come from OpenAPI. The response body is
+returned under `result`. The short form also accepts `description`, `display_name`,
+`on_http_error`, `pagination`, and `poll`. It cannot mix these fields with full-form
+`steps`, `input_schema`, or `outputs`. Use the full form to change action shapes.
+Explicit names still override automatically selected action names.
+
+## Platform OAuth and server values
+
+```yaml
+auth:
+  type: platform
+  provider: ExampleProvider
+  scopes: [items:read]
+  use_pkce: true
+server_variables:
+  region: {input: region}
+  version: v1
+```
+
+The provider must already be registered on the platform. `provider` is its exact platform
+name. Every scope required by selected OpenAPI OAuth2 operations must be listed. Bearer
+operations can also use this platform metadata. Tokens come from
+`context.auth.credentials.access_token`; secrets are not stored in the workflow.
+
+Server definitions come from OpenAPI. Static values use their declared defaults when not
+overridden. Each dynamic variable needs an OpenAPI enum and a default. Automatic and
+short-form actions gain a required string input with that enum. Full workflows must declare
+the corresponding input themselves. Dynamic choices contain only letters, digits,
+underscores, and hyphens. This supports a fixed set of regions or tenants, not arbitrary
+customer-supplied domains. A separate configuration is needed for each unrestricted tenant.
+
+## Bounded pagination
+
+```yaml
+actions:
+  list_all:
+    operation: listItems
+    pagination:
+      mode: cursor
+      items: items
+      parameter: cursor
+      next: next_cursor
+      max_pages: 10
+      max_items: 1000
+```
+
+All paths are relative to the response body. `items` must resolve to an array. `parameter`
+names an existing query parameter; pagination owns it, so authors do not bind it separately.
+Cursor parameters must be optional strings. The first call omits the cursor. A missing,
+null, or empty next cursor ends the operation. A repeated cursor fails.
+
+For page numbers, use `mode: page`, an integer `parameter`, and optional `start` (default 1).
+Omit `next`. An empty items array ends page pagination. Only GET operations are supported.
+The output keeps the last response metadata and replaces its items array with all collected
+items. Per-page array count limits are replaced by the aggregate item limit in the output
+schema. Other response constraints still apply.
+
+Defaults are 10 pages and 1000 items. Hard maxima are 100 pages and 10000 items. Reaching
+either limit before completion fails; partial data is not returned as success. Pagination
+and polling cannot share a step. Generated tests use a terminal page sample; authors must
+add independent multi-page provider tests.
+
+## Bounded polling
+
+```yaml
+actions:
+  wait_for_export:
+    operation: getExport
+    poll:
+      status: status
+      complete: [done]
+      failed: [failed, cancelled]
+      max_attempts: 10
+      interval: 1
+      timeout: 60
+```
+
+Polling repeats one GET with the same arguments. A preceding step can supply a job ID.
+`status` is a body path. Complete states are required; failed states default to an empty
+list. Both lists must match the declared status schema and must not overlap. A complete
+state returns the final response. A failed state, timeout, or attempt limit returns an error.
+Defaults are 10 attempts, a 1-second interval, and a 60-second total timeout. Hard maxima are
+100 attempts, a 60-second interval, and a 600-second timeout. Values must be positive.
+Generated tests use a completed sample; add independent pending/failure tests for the provider.
+
+## Conditions, defaults, and small transformations
+
+A full workflow step can use `when: {from: inputs.customer_id, exists: true}` or
+`when: {from: inputs.enabled, equals: true}`. Only one test is allowed. A false condition
+skips the call and records a null body for that step. Whole-body outputs therefore include
+null in their schema. References into a skipped body's fields require a compatible default:
+
+```yaml
+outputs:
+  name:
+    from: steps.lookup.body.name
+    default: unavailable
+    transform: lowercase
+```
+
+Defaults apply to missing values, not explicit null. Transforms support `trim`, `lowercase`,
+and `uppercase` on string references. Field selection and renaming use ordinary output
+bindings. There is no expression language, arbitrary conversion code, or general branching.
+
+## Explicit provider error mappings
+
+```yaml
+on_http_error:
+  '400':
+    error:
+      message: The provider rejected the request.
+      fields:
+        code: error.code
+```
+
+The status must be declared by the operation. `error` requires a fixed message and can map
+labels to dotted provider-body paths. Only scalar values are exposed. Control characters
+are removed; each selected value is capped at 200 characters and the message at 1000.
+Credential string values are redacted. Map only fields that are safe to expose. Missing
+or non-scalar fields are omitted. This remains an action error, not a successful result.
+The existing `return` policy remains restricted to expected 404/410 absence. Each status
+must use exactly one of `error` or `return`.
+
+## Generation history and later edits
+
+Every emitted Python file has a comment with the OpenAPI generator version and HiveUp
+package version. The current generator component version is `0.2.0`. Named sections identify
+runtime helpers, operation definitions, action handlers, and test code. Original text hashes
+are saved in `.hiveup-openapi.json`; keep that file unchanged.
+
+After an agent or person edits generated files, run:
+
+```bash
+hiveup annotate-openapi-changes build/my-integration
+hiveup annotate-openapi-changes build/my-integration --check
+```
+
+The first command adds `# Modified after initial generation: ...` comments to changed Python
+sections and files. The entry point also lists changed non-Python files and removed files.
+New Python files receive an added-file comment. Other added files and changed binary files
+are listed in the entry point. Dependency directories, virtual environments, Git metadata,
+Python/tool caches, and `.env` are excluded.
+The original hashes are not reset. Annotation is idempotent. `--check` writes nothing and
+fails when annotations are missing. Generated `AGENTS.md` tells future agents to run both
+commands after edits. The Bitly build annotates its copied contract tests and README notes.
+
+An external editor cannot automatically trigger this command. Run it in the edit workflow
+or CI to enforce the rule. Removing or changing the provenance manifest defeats the check;
+it is an audit aid, not a signature or tamper-proof record. Regenerate into a new directory and review the diff.
 
 ## Maintainer guide
 
 The implementation is in `src/hiveup/openapi`:
+
+Bump `provenance.GENERATOR_VERSION` when generation rules or emitted runtime behavior
+change. The component version is separate from the HiveUp package release version.
 
 | File or function | Responsibility |
 | --- | --- |
@@ -448,6 +609,8 @@ The implementation is in `src/hiveup/openapi`:
 | `generator.referenced_schema` / `validate_arguments` | Check workflow paths, earlier-step references, required arguments, and basic types. |
 | `generator.render` | Emit Python handlers, tests, and fixtures; format the source with Ruff. |
 | `generator.generate` | Select operations, create config/output schemas, and stage output files. |
+| `schemas.py` | Convert directional schemas and preserve composition constraints. |
+| `provenance.py` | Record generator versions and annotate edits against original hashes. |
 | `runtime.py` | Helpers copied into generated modules for binding resolution, encoding, schema checks, and SDK requests. |
 
 The emitter writes explicit awaited requests for each step. It also embeds an `OPERATIONS`
@@ -460,9 +623,9 @@ missing optional field or a constraint that differs between the source and targe
 Run focused checks when changing this feature:
 
 ```bash
-python -m pytest tests/test_openapi_generator.py -q -o asyncio_default_fixture_loop_scope=function
-ruff check --config ruff.toml src/hiveup/openapi tests/test_openapi_generator.py examples/openapi
-ruff format --check --config ruff.toml src/hiveup/openapi tests/test_openapi_generator.py examples/openapi
+python -m pytest tests/test_openapi_generator.py tests/test_openapi_features.py -q -o asyncio_default_fixture_loop_scope=function
+ruff check --config ruff.toml src/hiveup/openapi tests/test_openapi_generator.py tests/test_openapi_features.py examples/openapi
+ruff format --check --config ruff.toml src/hiveup/openapi tests/test_openapi_generator.py tests/test_openapi_features.py examples/openapi
 ```
 
 Tests use the released SDK with mocked HTTP responses. They cover chained request mapping,

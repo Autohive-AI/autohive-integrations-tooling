@@ -1,0 +1,218 @@
+"""Convert a bounded OpenAPI 3.0/3.1 schema subset to Draft 4."""
+
+import copy
+
+from jsonschema import Draft4Validator, SchemaError
+
+from .errors import GenerationError, require
+
+FILE_LIMIT = 16 * 1024 * 1024
+
+
+def file_schema(content_type="application/octet-stream"):
+    return {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "example": "download.bin"},
+            "contentType": {"type": "string", "example": content_type},
+            "content": {"type": "string", "example": "ZXhhbXBsZQ==", "maxLength": 4 * ((FILE_LIMIT + 2) // 3)},
+        },
+        "required": ["name", "contentType", "content"],
+        "additionalProperties": False,
+        "x-hiveup-file": True,
+    }
+
+
+SCHEMA_KEYS = {
+    "type",
+    "properties",
+    "required",
+    "items",
+    "additionalProperties",
+    "description",
+    "title",
+    "format",
+    "enum",
+    "default",
+    "example",
+    "examples",
+    "nullable",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minLength",
+    "maxLength",
+    "pattern",
+    "minItems",
+    "maxItems",
+    "uniqueItems",
+    "minProperties",
+    "maxProperties",
+    "readOnly",
+    "writeOnly",
+    "deprecated",
+    "externalDocs",
+    "xml",
+    "allOf",
+    "oneOf",
+    "anyOf",
+    "const",
+    "$schema",
+    "$id",
+}
+
+
+def schema(value, direction=None):
+    require(isinstance(value, dict), "schema must be an object.")
+    require(not set(value) - SCHEMA_KEYS, f"Unsupported fields at schema: {sorted(set(value) - SCHEMA_KEYS)}")
+    require("xml" not in value, "XML schema metadata is not supported.")
+    require(
+        value.get("$schema", "https://json-schema.org/draft/2020-12/schema")
+        in {"https://json-schema.org/draft/2020-12/schema", "https://spec.openapis.org/oas/3.1/dialect/base"},
+        "Unsupported JSON Schema dialect.",
+    )
+    result = copy.deepcopy(value)
+    for annotation in ("deprecated", "externalDocs", "$schema", "$id"):
+        result.pop(annotation, None)
+    for annotation in ("readOnly", "writeOnly"):
+        require(type(result.get(annotation, False)) is bool, f"Schema {annotation} must be a boolean.")
+        result.pop(annotation, None)
+    if value.get("format") == "binary":
+        require(value.get("type") == "string", "Binary schemas must have type string.")
+        return file_schema()
+    nullable = result.pop("nullable", False)
+    require(type(nullable) is bool, "Schema nullable must be a boolean.")
+    if "examples" in result:
+        examples = result.pop("examples")
+        require(isinstance(examples, list), "Schema examples must be an array.")
+        if examples:
+            result.setdefault("example", examples[0])
+    if "const" in result:
+        const = result.pop("const")
+        require("enum" not in result or const in result["enum"], "Schema const conflicts with enum.")
+        result["enum"] = [const]
+    branches = []
+    for composition in ("allOf", "oneOf", "anyOf"):
+        if composition in result:
+            require(isinstance(result[composition], list) and result[composition], "Composite schemas need branches.")
+            result[composition] = [schema(branch, direction) for branch in result[composition]]
+            branches.extend(result[composition])
+    kind = result.get("type")
+    if kind is None and branches:
+        kinds = set().union(*(schema_types(branch) for branch in branches))
+        kind = sorted(kinds)[0] if len(kinds) == 1 else sorted(kinds)
+        result["type"] = kind
+    kinds = kind if isinstance(kind, list) else [kind]
+    require(
+        kinds
+        and all(
+            isinstance(k, str) and k in {"object", "array", "string", "integer", "number", "boolean", "null"}
+            for k in kinds
+        ),
+        "Each schema needs a supported type.",
+    )
+    require(len(kinds) == len(set(kinds)), "Schema types must be unique.")
+    if "object" in kinds:
+        properties = result.get("properties", {})
+        require(isinstance(properties, dict), "Schema properties must be an object.")
+        require(
+            all(
+                isinstance(prop, dict)
+                and type(prop.get("readOnly", False)) is bool
+                and type(prop.get("writeOnly", False)) is bool
+                for prop in properties.values()
+            ),
+            "Property readOnly/writeOnly annotations must be booleans.",
+        )
+        hidden = {
+            name
+            for name, prop in properties.items()
+            if isinstance(prop, dict)
+            and (direction == "request" and prop.get("readOnly") or direction == "response" and prop.get("writeOnly"))
+        }
+        result["properties"] = {
+            name: schema(prop, direction) for name, prop in properties.items() if name not in hidden
+        }
+        required = result.get("required", [])
+        require(
+            isinstance(required, list) and all(isinstance(name, str) for name in required),
+            "Schema required must be an array of property names.",
+        )
+        require(set(required) <= set(properties), "Required properties must be declared.")
+        if "required" in result:
+            result["required"] = [name for name in required if name not in hidden]
+            if not result["required"]:
+                result.pop("required")
+        if isinstance(result.get("additionalProperties"), dict):
+            result["additionalProperties"] = schema(result["additionalProperties"], direction)
+    if "array" in kinds:
+        require("items" in result or branches, "Array schemas must declare items.")
+        if "items" in result:
+            result["items"] = schema(result["items"], direction)
+    for bound in ("Minimum", "Maximum"):
+        key = "exclusive" + bound
+        if key in result and type(result[key]) in (int, float):
+            exclusive = result[key]
+            inclusive_key = bound.lower()
+            inclusive = result.get(inclusive_key)
+            tighter = inclusive is None or (exclusive >= inclusive if bound == "Minimum" else exclusive <= inclusive)
+            if tighter:
+                result[inclusive_key] = exclusive
+            result[key] = tighter
+    if nullable and "null" not in kinds:
+        result["type"] = [*kinds, "null"]
+        if branches:
+            # OpenAPI nullable applies to the full composed value.
+            result = {"anyOf": [result, {"type": "null"}], "type": result["type"]}
+    try:
+        Draft4Validator.check_schema(result)
+    except SchemaError as exc:
+        raise GenerationError(f"Invalid schema: {exc.message}") from None
+    return result
+
+
+def schema_types(value):
+    kind = value.get("type")
+    return set(kind if isinstance(kind, list) else [kind])
+
+
+def schema_child(value, part, allow_missing=False):
+    """Get a field valid in every union branch, or a field from an intersection."""
+    if part in value.get("properties", {}):
+        return value["properties"][part]
+    if value.get("type") == "array" and part.isdigit() and "items" in value:
+        return value["items"]
+    for composition in ("allOf", "oneOf", "anyOf"):
+        if composition not in value:
+            continue
+        children = [schema_child(branch, part, allow_missing) for branch in value[composition]]
+        if composition == "allOf" or allow_missing:
+            children = [child for child in children if child is not None]
+        if children and all(child is not None for child in children):
+            if len(children) == 1 or all(child == children[0] for child in children):
+                return children[0]
+            kinds = sorted(set().union(*(schema_types(child) for child in children)))
+            return {composition: children, "type": kinds[0] if len(kinds) == 1 else kinds}
+    return None
+
+
+def aggregate_schema(value, path, limit):
+    """Remove per-page item counts from the accumulated output schema only."""
+    result = copy.deepcopy(value)
+
+    def visit(current, parts):
+        if not parts:
+            current.pop("minItems", None)
+            current["maxItems"] = limit
+            return
+        child = current.get("properties", {}).get(parts[0])
+        if child is not None:
+            visit(child, parts[1:])
+        for composition in ("allOf", "oneOf", "anyOf"):
+            for branch in current.get(composition, []):
+                visit(branch, parts)
+
+    visit(result, path.split("."))
+    return result
