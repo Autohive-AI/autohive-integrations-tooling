@@ -507,14 +507,14 @@ and a fourth action that chains expansion with click-summary retrieval.
 ## Supported features and limits
 
 The generator accepts OpenAPI 3.0.x and a bounded OpenAPI 3.1 schema subset. It converts
-schemas to Draft 4 for SDK 2.1 validation. Support for a document version does not mean
+schemas to Draft 7 for SDK 2.1 validation. Support for a document version does not mean
 support for every feature of that version.
 
 | Area | Supported | Limits |
 | --- | --- | --- |
 | References | Local nonrecursive pointers and relative JSON/YAML file references | Referenced files must remain under the initial spec directory, including after symlink resolution. No remote downloads, recursion, `$ref` siblings, anchors, or dynamic references. Python callers must use `load_document` for file-relative references. |
 | Schemas | Typed objects, arrays, scalars, null, type unions, `allOf`, `oneOf`, `anyOf`, `const`, bounds, enums, normal constraints | No boolean schemas, `not`, conditionals, `unevaluatedProperties`, `dependentSchemas`, `prefixItems`, or custom dialects. Unsupported keywords fail. Composite schemas retain their validation rules; sample generation may require an example. |
-| Field direction | Omit `readOnly` fields from request schemas and `writeOnly` fields from response schemas | Required lists are adjusted for each view. Workflow input schemas remain explicit. |
+| Field direction | Generated requests omit `readOnly` properties. Responses omit `writeOnly` properties before later steps and outputs. | Filtering includes nested objects and arrays. For composed schemas, a field marked hidden in any branch is excluded. Explicit workflow inputs and custom Python handlers remain the author's responsibility. |
 | Methods | GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS | No TRACE, callbacks, or deprecated selected operations. |
 | Parameters | Scalar path/header/query values; scalar arrays with form/spaceDelimited/pipeDelimited; flat query objects with form/deepObject | Path and header values remain scalar. Query objects must declare scalar properties and `additionalProperties: false`. deepObject requires `explode: true`; space/pipe arrays require `explode: false`. No cookie parameters, nested query structures, or allowReserved. |
 | Request bodies | JSON, form-encoded flat objects, multipart flat objects and files, raw binary files | Exactly one content type per request. Form fields are scalars or scalar arrays. Multipart also accepts file fields. No nested form objects or custom `encoding`. |
@@ -526,6 +526,10 @@ support for every feature of that version.
 JSON Schema formats remain annotations. The checks are not a complete OpenAPI validator.
 Validate the provider contract separately. Check the actual provider behavior, permissions,
 parameter encoding, defaults, and rate limits before release.
+
+SDK 2.1 uses Draft 7 for action contracts. HiveUp converts OpenAPI 3.0 boolean
+exclusive bounds into numeric bounds. It retains OpenAPI 3.1 numeric bounds, including
+zero. For example, `minimum: 0` with `exclusiveMinimum: true` accepts 0.5 and rejects 0.
 
 ### Execution and errors
 
@@ -609,7 +613,9 @@ actions:
 All paths are relative to the response body. `items` must resolve to an array. `parameter`
 names an existing query parameter; pagination owns it, so authors do not bind it separately.
 Cursor parameters must be optional strings. The first call omits the cursor. A missing,
-null, or empty next cursor ends the operation. A repeated cursor fails.
+null, or empty next cursor ends the operation. A repeated cursor fails. For a nested
+cursor such as `meta.next`, an absent optional `meta` object also ends pagination.
+Generated terminal samples can omit that object.
 
 For page numbers, use `mode: page`, an integer `parameter`, and optional `start` (default 1).
 Omit `next`. An empty items array ends page pagination. Only GET operations are supported.
@@ -799,7 +805,8 @@ an external service. The generator cannot run after an action returns.
 ## Conditions, defaults, and small transformations
 
 A full workflow step can use `when: {from: inputs.customer_id, exists: true}` or
-`when: {from: inputs.enabled, equals: true}`. Only one test is allowed. A false condition
+`when: {from: inputs.enabled, equals: true}`. Only one test is allowed. Equality follows
+JSON types. The number 1 does not match true, and 0 does not match false. A false condition
 skips the call and records a null body for that step. Whole-body outputs therefore include
 null in their schema. References into a skipped body's fields require a compatible default:
 
@@ -843,7 +850,7 @@ earlier pages contained no items. The action never reports partial data as compl
 ## Generation history and later edits
 
 Every emitted Python file has a comment with the OpenAPI generator version and HiveUp
-package version. The current generator component version is `0.4.1`. Named sections identify
+package version. The current generator component version is `0.4.2`. Named sections identify
 runtime helpers, operation definitions, action handlers, and test code. Original text hashes
 are saved in `.hiveup-openapi.json`; keep that file unchanged.
 

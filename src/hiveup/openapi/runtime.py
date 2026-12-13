@@ -12,7 +12,7 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 
 import aiohttp
 from autohive_integrations_sdk import FetchResponse, HTTPError
-from jsonschema import Draft4Validator
+from jsonschema import Draft7Validator
 from yarl import URL
 
 FILE_LIMIT = 16 * 1024 * 1024
@@ -24,8 +24,32 @@ class WorkflowError(ValueError):
 
 
 def check(value, schema, location):
-    if not Draft4Validator(schema).is_valid(value):
+    if not Draft7Validator(schema).is_valid(value):
         raise WorkflowError(f"Schema validation failed at {location}.")
+
+
+def project_fields(value, model):
+    """Remove fields excluded from this direction without mutating shared step data."""
+    if not isinstance(value, (dict, list)):
+        return value
+    # An open branch must not restore fields hidden by another branch.
+    for keyword in ("allOf", "anyOf", "oneOf"):
+        for branch in model.get(keyword, []):
+            value = project_fields(value, branch)
+    if isinstance(value, list):
+        if "items" not in model:
+            return value
+        return [project_fields(item, model["items"]) for item in value]
+    hidden = model.get("x-hiveup-hidden", ())
+    properties = model.get("properties", {})
+    extra = model.get("additionalProperties")
+    result = {}
+    for key, item in value.items():
+        if key in hidden:
+            continue
+        child = properties.get(key, extra)
+        result[key] = project_fields(item, child) if isinstance(child, dict) else item
+    return result
 
 
 def path_parts(path):
@@ -113,7 +137,8 @@ def condition_matches(condition, inputs, steps):
     value = field(root, condition["from"], missing)
     if "exists" in condition:
         return (value is not missing) == condition["exists"]
-    return value is not missing and value == condition["equals"]
+    # JSON equality distinguishes booleans from numbers, including inside arrays.
+    return value is not missing and Draft7Validator({"const": condition["equals"]}).is_valid(value)
 
 
 def file_bytes(value):
@@ -240,9 +265,9 @@ async def request(context, operation, values, step):
             if parameter["required"]:
                 raise WorkflowError("A required API parameter is missing.")
             continue
-        check(group[name], parameter["schema"], "request parameter")
+        value = project_fields(group[name], parameter["schema"])
+        check(value, parameter["schema"], "request parameter")
         if parameter["in"] == "query":
-            value = group[name]
             style = parameter.get("style", "form")
             explode = parameter.get("explode", True)
             if isinstance(value, (list, dict)):
@@ -320,28 +345,29 @@ async def request(context, operation, values, step):
     if "body" in values:
         if not operation["body"]:
             raise WorkflowError("This operation does not accept a request body.")
-        check(values["body"], operation["body"]["schema"], "request body")
         body_model = operation["body"]
+        body = project_fields(values["body"], body_model["schema"])
+        check(body, body_model["schema"], "request body")
         content_type = body_model.get("content_type", "application/json")
         if body_model.get("binary"):
-            kwargs["data"] = file_bytes(values["body"])
+            kwargs["data"] = file_bytes(body)
             headers["Content-Type"] = content_type
         elif content_type == "application/x-www-form-urlencoded":
             pairs = [
                 (name, scalar(item))
-                for name, value in values["body"].items()
+                for name, value in body.items()
                 for item in (value if isinstance(value, list) else [value])
             ]
             kwargs["data"] = urlencode(pairs).encode()
             headers["Content-Type"] = content_type
         elif content_type == "multipart/form-data":
-            kwargs["data"], headers["Content-Type"] = multipart_body(values["body"])
-        elif values["body"] is None:
+            kwargs["data"], headers["Content-Type"] = multipart_body(body)
+        elif body is None:
             # SDK 2.1 treats json=None as an absent body. Send the JSON null bytes explicitly.
             kwargs["data"] = b"null"
             headers["Content-Type"] = "application/json"
         else:
-            kwargs["json"] = values["body"]
+            kwargs["json"] = body
     elif operation["body"] and operation["body"]["required"]:
         raise WorkflowError("A required request body is missing.")
     if encoded_query:
@@ -380,6 +406,7 @@ async def request(context, operation, values, step):
     if response_schema == {"type": "null"} and body == "":
         # The SDK normalizes only some empty 2xx statuses to None.
         body = None
+    body = project_fields(body, response_schema)
     check(body, response_schema, "response body")
     result = {"body": body}
     if "response_headers" in step:

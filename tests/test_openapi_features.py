@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from autohive_integrations_sdk import HTTPError, ResultType
-from jsonschema import Draft4Validator
+from jsonschema import Draft7Validator
 
 from hiveup.openapi import GenerationError, generate
 from hiveup.openapi.generator import load_document
@@ -75,10 +75,10 @@ def test_schema_views_and_composition_preserve_constraints():
     assert set(result["properties"]) == {"id", "name"}
     assert "id" not in request["required"] and "secret" not in result["required"]
     composed = schema({"allOf": [{"type": "integer", "minimum": 2}, {"type": "integer", "maximum": 5}]})
-    assert Draft4Validator(composed).is_valid(3)
-    assert not Draft4Validator(composed).is_valid(8)
+    assert Draft7Validator(composed).is_valid(3)
+    assert not Draft7Validator(composed).is_valid(8)
     union = schema({"oneOf": [{"type": "number"}, {"type": "integer"}]})
-    assert not Draft4Validator(union).is_valid(1)  # Preserve oneOf exclusivity.
+    assert not Draft7Validator(union).is_valid(1)  # Preserve oneOf exclusivity.
 
 
 @pytest.mark.asyncio
@@ -95,7 +95,7 @@ async def test_openapi31_union_const_and_exclusive_bound(tmp_path):
     result = await integration.execute_action("get_thing", {"body": {"value": 3, "kind": "item"}}, ctx)
     assert result.type == ResultType.ACTION
     converted = schema(body)
-    assert not Draft4Validator(converted).is_valid({"value": 2, "kind": "item"})
+    assert not Draft7Validator(converted).is_valid({"value": 2, "kind": "item"})
 
 
 def test_local_references_are_relative_to_each_file_and_do_not_change_source(tmp_path):
@@ -519,3 +519,97 @@ def test_provenance_records_non_python_changes_and_new_files(tmp_path):
     assert "# Modified after initial generation: file config.json" in text
     assert "# Modified after initial generation: file tests/test_extra.py (added)" in text
     assert annotate_changes(output, check=True)
+
+
+@pytest.mark.asyncio
+async def test_field_direction_filters_nested_wire_data_and_examples(tmp_path):
+    item = object_schema(
+        {
+            "id": {"type": "integer", "readOnly": True},
+            "secret": {"type": "string", "writeOnly": True},
+            "name": {"type": "string"},
+        }
+    )
+    model = object_schema({"rows": {"type": "array", "items": {"allOf": [item]}}})
+    payload = {"rows": [{"id": 42, "secret": "dummy-secret", "name": "ok", "extra": 1}]}
+    spec = api(result=model, body=model)
+    spec["paths"]["/items"]["get"]["responses"]["200"]["content"]["application/json"]["example"] = payload
+    out = tmp_path / "generated"
+    generate(spec, "field-test", out)
+    _, integration = load_generated(out)
+    ctx = context(response(payload))
+    result = await integration.execute_action("get_thing", {"body": payload}, ctx)
+    assert result.type == ResultType.ACTION
+    assert ctx.fetch.await_args.kwargs["json"] == {"rows": [{"secret": "dummy-secret", "name": "ok", "extra": 1}]}
+    assert result.result.data == {"result": {"rows": [{"id": 42, "name": "ok", "extra": 1}]}}
+    assert payload["rows"][0]["id"] == 42 and payload["rows"][0]["secret"] == "dummy-secret"
+    assert "dummy-secret" not in (out / "field_test.py").read_text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "version,bounds",
+    [
+        ("3.0.3", {"minimum": 0, "exclusiveMinimum": True, "maximum": 1, "exclusiveMaximum": True}),
+        ("3.1.0", {"exclusiveMinimum": 0, "exclusiveMaximum": 1}),
+    ],
+)
+async def test_sdk_exclusive_numeric_bounds(tmp_path, version, bounds):
+    model = {"type": "number", **bounds}
+    spec = api(result=model, body=model)
+    spec["openapi"] = version
+    out = tmp_path / "generated"
+    config = generate(spec, "number-test", out)
+    for key in ("input_schema", "output_schema"):
+        Draft7Validator.check_schema(config["actions"]["get_thing"][key])
+    _, integration = load_generated(out)
+    ctx = context(response(0.5), response(1))
+    for invalid in (0, 1):
+        result = await integration.execute_action("get_thing", {"body": invalid}, ctx)
+        assert result.type == ResultType.VALIDATION_ERROR
+    ctx.fetch.assert_not_awaited()
+    result = await integration.execute_action("get_thing", {"body": 0.5}, ctx)
+    assert result.type == ResultType.ACTION
+    assert result.result.data == {"result": 0.5}
+    assert (await integration.execute_action("get_thing", {"body": 0.5}, ctx)).type == ResultType.ACTION_ERROR
+
+
+@pytest.mark.asyncio
+async def test_json_boolean_guard_never_writes_for_integer_one(tmp_path):
+    spec = api()
+    spec["paths"]["/items"]["post"] = spec["paths"]["/items"].pop("get")
+    action = {
+        "description": "Write only if explicitly enabled.",
+        "input_schema": object_schema({"flag": {"type": ["boolean", "integer"], "example": True}}),
+        "steps": [{"id": "write", "operation": "getThing", "when": {"from": "inputs.flag", "equals": True}}],
+        "outputs": {"result": {"from": "steps.write.body"}},
+    }
+    out = tmp_path / "generated"
+    generate(spec, "guard-test", out, {"actions": {"write": action}})
+    module, integration = load_generated(out)
+    ctx = context(response("ok"))
+    result = await integration.execute_action("write", {"flag": 1}, ctx)
+    assert result.result.data == {"result": None}
+    ctx.fetch.assert_not_awaited()
+    assert (await integration.execute_action("write", {"flag": True}, ctx)).result.data == {"result": "ok"}
+    ctx.fetch.assert_awaited_once()
+    condition = {"from": "inputs.value", "equals": [False, {"id": 1}]}
+    assert not module.condition_matches(condition, {"value": [0, {"id": 1}]}, {})
+    assert module.condition_matches(condition, {"value": [False, {"id": 1.0}]}, {})
+
+
+@pytest.mark.asyncio
+async def test_nested_optional_pagination_metadata(tmp_path):
+    spec, workflow = paged_api()
+    model = spec["paths"]["/items"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    model["properties"]["meta"] = object_schema({"next": model["properties"].pop("next")})
+    model["required"] = ["items"]
+    workflow["actions"]["list_all"]["pagination"]["next"] = "meta.next"
+    out = tmp_path / "generated"
+    generate(spec, "paging-test", out, workflow)
+    _, integration = load_generated(out)
+    ctx = context(response({"items": ["a"], "meta": {"next": "more"}}), response({"items": ["b"]}))
+    result = await integration.execute_action("list_all", {}, ctx)
+    assert result.result.data == {"result": {"items": ["a", "b"]}}
+    assert ctx.fetch.await_args.kwargs["params"] == {"cursor": "more"}
+    subprocess.run([sys.executable, "-m", "pytest", "tests", "-q", "-o", "asyncio_mode=auto"], cwd=out, check=True)

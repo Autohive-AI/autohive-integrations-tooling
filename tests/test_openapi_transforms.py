@@ -4,7 +4,7 @@ import copy
 
 import pytest
 from autohive_integrations_sdk import ResultType
-from jsonschema import Draft4Validator
+from jsonschema import Draft7Validator
 
 from hiveup.openapi import generate
 from hiveup.openapi.generator import referenced_schema
@@ -42,7 +42,7 @@ async def test_sdk_validates_converted_output(tmp_path, transform, model, origin
     out = tmp_path / "generated"
     config = generate(spec, "test-api", out, workflow(transform))
     output = config["actions"]["lookup"]["output_schema"]["properties"]["status"]
-    Draft4Validator.check_schema(output)
+    Draft7Validator.check_schema(output)
     if "enum" in model:
         assert output["enum"] == ["ready", "done"]
     else:

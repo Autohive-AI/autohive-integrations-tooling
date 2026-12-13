@@ -1,11 +1,11 @@
-"""Convert a bounded OpenAPI 3.0/3.1 schema subset to Draft 4."""
+"""Convert a bounded OpenAPI 3.0/3.1 schema subset to Draft 7."""
 
 import copy
 
-from jsonschema import Draft4Validator, SchemaError
+from jsonschema import Draft7Validator, SchemaError
 
 from .errors import GenerationError, require
-from .runtime import STRING_TRANSFORMS
+from .runtime import STRING_TRANSFORMS, project_fields
 
 FILE_LIMIT = 16 * 1024 * 1024
 
@@ -136,6 +136,8 @@ def schema(value, direction=None):
         result["properties"] = {
             name: schema(prop, direction) for name, prop in properties.items() if name not in hidden
         }
+        if hidden:
+            result["x-hiveup-hidden"] = sorted(hidden)
         required = result.get("required", [])
         require(
             isinstance(required, list) and all(isinstance(name, str) for name in required),
@@ -154,21 +156,22 @@ def schema(value, direction=None):
             result["items"] = schema(result["items"], direction)
     for bound in ("Minimum", "Maximum"):
         key = "exclusive" + bound
-        if key in result and type(result[key]) in (int, float):
-            exclusive = result[key]
+        if isinstance(result.get(key), bool):
+            # OpenAPI 3.0 uses a flag. OpenAPI 3.1 and Draft 7 use a numeric bound.
             inclusive_key = bound.lower()
-            inclusive = result.get(inclusive_key)
-            tighter = inclusive is None or (exclusive >= inclusive if bound == "Minimum" else exclusive <= inclusive)
-            if tighter:
-                result[inclusive_key] = exclusive
-            result[key] = tighter
+            if result.pop(key):
+                require(inclusive_key in result, f"{key} requires {inclusive_key}.")
+                result[key] = result.pop(inclusive_key)
+    for key in ("example", "default"):
+        if key in result and direction:
+            result[key] = project_fields(result[key], result)
     if nullable and "null" not in kinds:
         result["type"] = [*kinds, "null"]
         if branches:
             # OpenAPI nullable applies to the full composed value.
             result = {"anyOf": [result, {"type": "null"}], "type": result["type"]}
     try:
-        Draft4Validator.check_schema(result)
+        Draft7Validator.check_schema(result)
     except SchemaError as exc:
         raise GenerationError(f"Invalid schema: {exc.message}") from None
     return result
@@ -225,7 +228,7 @@ def transformed_string_schema(model, transform):
     # into several. A source pattern, format or exclusive choice may no longer hold.
     bound = "maxLength" if transform == "trim" else "minLength"
     result = {key: model[key] for key in ("type", "title", "description", bound) if key in model}
-    validator = Draft4Validator(model)
+    validator = Draft7Validator(model)
     for key in ("default", "example"):
         if isinstance(model.get(key), str) and validator.is_valid(model[key]):
             result[key] = convert(model[key])

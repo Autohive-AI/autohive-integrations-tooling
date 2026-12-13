@@ -4,6 +4,7 @@ import builtins
 import copy
 import json
 import keyword
+import math
 import pprint
 import re
 import shutil
@@ -16,7 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
-from jsonschema import Draft4Validator
+from jsonschema import Draft7Validator
 
 from hiveup import __version__
 
@@ -25,7 +26,7 @@ from . import runtime as runtime_support
 from .errors import GenerationError, require
 from .iteration import iteration_scope
 from .schemas import aggregate_schema, file_schema, schema, schema_child, schema_types, transformed_string_schema
-from .runtime import WorkflowError, arguments, checked_url, condition_matches, path_parts, resolve, set_field
+from .runtime import WorkflowError, arguments, checked_url, condition_matches, path_parts, resolve
 from .provenance import GENERATOR_VERSION, MANIFEST, snapshot
 
 
@@ -336,7 +337,7 @@ def media_content(content, location, direction):
     require(not media.get("encoding"), "Custom body encoding is not supported.")
     result = schema(media.get("schema", {}), direction)
     if "example" in media:
-        result["example"] = media["example"]
+        result["example"] = runtime_support.project_fields(media["example"], result)
     if content_type in {"application/x-www-form-urlencoded", "multipart/form-data"}:
         require(result.get("type") == "object", "Form bodies need an object schema.")
         for prop in result.get("properties", {}).values():
@@ -439,7 +440,7 @@ def operation_model(spec, path, item, method, operation):
         require(isinstance(required, bool), "Parameter required must be a boolean.")
         require(location != "path" or required, "Path parameters must be required.")
         if "example" in parameter:
-            converted["example"] = parameter["example"]
+            converted["example"] = runtime_support.project_fields(parameter["example"], converted)
         parameters[(location, name)] = {
             "name": name,
             "in": location,
@@ -600,7 +601,7 @@ def referenced_schema(binding, inputs, steps, *, allow_optional=False):
         require(selection["field"] in current.get("properties", {}), "Unknown selection field.")
         current = current["properties"][selection["field"]]
     if "default" in binding:
-        require(Draft4Validator(current).is_valid(binding["default"]), "Binding default does not match its schema.")
+        require(Draft7Validator(current).is_valid(binding["default"]), "Binding default does not match its schema.")
     if "transform" in binding:
         require(
             isinstance(binding["transform"], str)
@@ -623,7 +624,7 @@ def validate_binding(binding, target, inputs, steps, *, allow_optional=False):
             if isinstance(child_target, dict):
                 validate_binding(child, child_target, inputs, steps)
     elif "value" in binding:
-        require(Draft4Validator(target).is_valid(binding["value"]), "Literal binding does not match the API schema.")
+        require(Draft7Validator(target).is_valid(binding["value"]), "Literal binding does not match the API schema.")
     else:
         source_types = schema_types(source)
         target_types = schema_types(target)
@@ -753,6 +754,24 @@ def automatic_action(operation_id, operation, description):
     }
 
 
+def numeric_sample(model, kind):
+    """Pick a valid integer or an interior number for a narrow interval."""
+    lower = max(model.get("minimum", -math.inf), model.get("exclusiveMinimum", -math.inf))
+    upper = min(model.get("maximum", math.inf), model.get("exclusiveMaximum", math.inf))
+    candidates = [1, 0]
+    if lower != -math.inf:
+        candidates.extend([math.ceil(lower), math.floor(lower) + 1])
+    if upper != math.inf:
+        candidates.extend([math.floor(upper), math.ceil(upper) - 1])
+    if kind == "number" and lower != -math.inf and upper != math.inf:
+        candidates.extend([lower, upper, lower / 2 + upper / 2])
+    validator = Draft7Validator(model)
+    for candidate in candidates:
+        if validator.is_valid(candidate):
+            return candidate
+    raise GenerationError("Cannot create a valid numeric test sample. Add a schema example.")
+
+
 def sample(value):
     for composition in ("oneOf", "anyOf", "allOf"):
         if composition not in value or "example" in value or "default" in value or "enum" in value:
@@ -766,7 +785,7 @@ def sample(value):
         if composition == "allOf" and candidates and all(isinstance(candidate, dict) for candidate in candidates):
             candidates.insert(0, {key: item for candidate in candidates for key, item in candidate.items()})
         for candidate in candidates:
-            if Draft4Validator(value).is_valid(candidate):
+            if Draft7Validator(value).is_valid(candidate):
                 return candidate
         raise GenerationError("Cannot create a valid composite test sample. Add a schema example.")
     if "example" in value:
@@ -790,21 +809,29 @@ def sample(value):
             result = "example" + "x" * max(0, value.get("minLength", 0) - 7)
             result = result[: value.get("maxLength", len(result))]
         elif kind in {"integer", "number"}:
-            result = value.get("minimum", 1)
-            if value.get("exclusiveMinimum"):
-                result += 1
-            if "maximum" in value:
-                result = min(result, value["maximum"] - int(value.get("exclusiveMaximum", False)))
+            result = numeric_sample(value, kind)
         elif kind == "boolean":
             result = True
         else:
             result = None
-    require(Draft4Validator(value).is_valid(result), "Cannot create a valid test sample. Add a schema example.")
+    require(Draft7Validator(value).is_valid(result), "Cannot create a valid test sample. Add a schema example.")
     return result
 
 
 def literal(value):
     return pprint.pformat(value, width=100, sort_dicts=True)
+
+
+def set_sample_field(body, path, value):
+    """Build missing optional containers only for fields needed by a sample."""
+    parts = path_parts(path)
+    parent = body
+    for part in parts[:-1]:
+        require(isinstance(parent, dict), f"Supply an object example for {path}.")
+        parent = parent.setdefault(part, {})
+    require(isinstance(parent, dict), f"Supply an object example for {path}.")
+    parent[parts[-1]] = value
+    return parent, parts[-1]
 
 
 def output_references(bindings):
@@ -928,7 +955,7 @@ def render(config, actions, operations, module, custom_configs, records, environ
             parts = path_parts(ref)
             if parts[0] == "inputs" and len(parts) == 2 and inputs.get(parts[1]) == "example":
                 inputs[parts[1]] = example
-        require(Draft4Validator(input_schema).is_valid(inputs), "Supply a valid URL example in the input schema.")
+        require(Draft7Validator(input_schema).is_valid(inputs), "Supply a valid URL example in the input schema.")
         step_samples, responses = {}, []
         for step in action["steps"]:
             operation = operations[step["operation"]]
@@ -963,34 +990,30 @@ def render(config, actions, operations, module, custom_configs, records, environ
                     group = values.get(parameter["in"], {})
                     if parameter["name"] in group:
                         require(
-                            Draft4Validator(parameter["schema"]).is_valid(group[parameter["name"]]),
+                            Draft7Validator(parameter["schema"]).is_valid(group[parameter["name"]]),
                             f"Test sample for {name} does not match a request parameter. Add schema examples.",
                         )
                 if "body" in values:
                     require(
-                        Draft4Validator(operation["body"]["schema"]).is_valid(values["body"]),
+                        Draft7Validator(operation["body"]["schema"]).is_valid(values["body"]),
                         f"Test sample for {name} does not match the request body. Add schema examples.",
                     )
             status = min(operation["responses"])
-            body = sample(operation["responses"][status])
+            body = copy.deepcopy(sample(operation["responses"][status]))
             if "poll" in step:
-                set_field(body, step["poll"]["status"], step["poll"]["complete"][0])
+                set_sample_field(body, step["poll"]["status"], step["poll"]["complete"][0])
             if "pagination" in step:
                 pagination = step["pagination"]
-                if pagination["mode"] == "page":
-                    set_field(body, pagination["items"], [])
-                else:
+                if pagination["mode"] == "page" or runtime_support.field(body, pagination["items"]) is None:
+                    set_sample_field(body, pagination["items"], [])
+                if pagination["mode"] != "page" and runtime_support.field(body, pagination["next"]) is not None:
                     next_schema = response_field(operation, pagination["next"])
-                    terminal = None if Draft4Validator(next_schema).is_valid(None) else ""
-                    set_field(body, pagination["next"], terminal)
-                    if not Draft4Validator(operation["responses"][status]).is_valid(body):
-                        parent = body
-                        parts = path_parts(pagination["next"])
-                        for part in parts[:-1]:
-                            parent = parent[part]
-                        del parent[parts[-1]]
+                    terminal = None if Draft7Validator(next_schema).is_valid(None) else ""
+                    parent, key = set_sample_field(body, pagination["next"], terminal)
+                    if not Draft7Validator(operation["responses"][status]).is_valid(body):
+                        del parent[key]
             require(
-                Draft4Validator(operation["responses"][status]).is_valid(body),
+                Draft7Validator(operation["responses"][status]).is_valid(body),
                 "Cannot create a valid terminal workflow sample. Add a compatible response example.",
             )
             step_samples[step["id"]] = {"body": body}
@@ -1265,7 +1288,7 @@ def validate_step_options(step, operation, inputs, steps):
             require(
                 isinstance(values, list)
                 and (values or field == "failed")
-                and all(Draft4Validator(status_schema).is_valid(v) for v in values),
+                and all(Draft7Validator(status_schema).is_valid(v) for v in values),
                 "Poll states must match the status schema; complete must be nonempty.",
             )
         require(
@@ -1285,7 +1308,7 @@ def validate_step_options(step, operation, inputs, steps):
         if "exists" in condition:
             require(type(condition["exists"]) is bool, "Condition exists must be a boolean.")
         else:
-            require(Draft4Validator(source).is_valid(condition["equals"]), "Condition value does not match its source.")
+            require(Draft7Validator(source).is_valid(condition["equals"]), "Condition value does not match its source.")
 
 
 def platform_auth(metadata):
@@ -1601,7 +1624,7 @@ def generate(spec, name, output, workflow=None, selected=None):
         require(
             isinstance(display_name, str) and display_name.strip(), "Action display_name must be a nonempty string."
         )
-        # Automatic actions already have converted Draft4 schemas (including nullable type arrays).
+        # Automatic actions already have converted Draft7 schemas (including nullable type arrays).
         inputs = raw["input_schema"] if name_ in automatic_names else schema(raw.get("input_schema", {}))
         require(inputs.get("type") == "object", "Action inputs must be an object schema.")
         step_schemas = {}
