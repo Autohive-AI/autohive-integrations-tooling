@@ -214,5 +214,5 @@ def aggregate_schema(value, path, limit):
             for branch in current.get(composition, []):
                 visit(branch, parts)
 
-    visit(result, path.split("."))
+    visit(result, path)
     return result

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .errors import GenerationError, require
 
-GENERATOR_VERSION = "0.2.0"
+GENERATOR_VERSION = "0.4.0"
 MANIFEST = ".hiveup-openapi.json"
 MODIFIED = "# Modified after initial generation: "
 SECTION = re.compile(r"^# hiveup:begin ([^\r\n]+)\n(.*?)^# hiveup:end \1$", re.MULTILINE | re.DOTALL)

@@ -375,7 +375,7 @@ def test_generated_extended_tests_run_without_generator_dependency(tmp_path):
     output = tmp_path / "generated"
     generate(spec, "test-api", output, workflow)
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", str(output / "tests"), "-q"], capture_output=True, text=True, timeout=45
+        [sys.executable, "-m", "pytest", "tests", "-q"], cwd=output, capture_output=True, text=True, timeout=45
     )
     assert result.returncode == 0, result.stdout + result.stderr
 

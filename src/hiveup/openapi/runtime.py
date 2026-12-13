@@ -4,13 +4,16 @@ import asyncio
 import base64
 import binascii
 import copy
+import json
+import os
 import re
 import uuid
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, unquote, urlencode, urlsplit
 
 import aiohttp
 from autohive_integrations_sdk import FetchResponse, HTTPError
 from jsonschema import Draft4Validator
+from yarl import URL
 
 FILE_LIMIT = 16 * 1024 * 1024
 
@@ -24,13 +27,24 @@ def check(value, schema, location):
         raise WorkflowError(f"Schema validation failed at {location}.")
 
 
+def path_parts(path):
+    """An escaped dot or backslash is part of the key."""
+    parts = [""]
+    for segment in re.findall(r"\\[.\\]|.", path, re.DOTALL):
+        if segment == ".":
+            parts.append("")
+        else:
+            parts[-1] += segment[-1]
+    return parts
+
+
 def resolve(binding, inputs, steps):
     """Resolve explicit references; literal values must use {value: ...}."""
     if "object" in binding:
         return {name: resolve(value, inputs, steps) for name, value in binding["object"].items()}
     if "value" in binding:
         return binding["value"]
-    parts = binding["from"].split(".")
+    parts = path_parts(binding["from"])
     value = inputs if parts[0] == "inputs" else steps
     try:
         for part in parts[1:]:
@@ -57,14 +71,14 @@ def arguments(bindings, inputs, steps):
     result = {}
     for group, values in bindings.items():
         if group == "body":
-            if values.get("optional") and values["from"].split(".")[1] not in inputs:
+            if values.get("optional") and path_parts(values["from"])[1] not in inputs:
                 continue
             result[group] = resolve(values, inputs, steps)
             continue
         result[group] = {}
         for name, binding in values.items():
             # Auto-generated optional inputs are omitted, not sent as null.
-            if binding.get("optional") and binding["from"].split(".")[1] not in inputs:
+            if binding.get("optional") and path_parts(binding["from"])[1] not in inputs:
                 continue
             result[group][name] = resolve(binding, inputs, steps)
     return result
@@ -76,7 +90,7 @@ def scalar(value):
 
 def field(value, path, default=None):
     try:
-        for part in path.split("."):
+        for part in path_parts(path):
             value = value[int(part)] if isinstance(value, list) else value[part]
         return value
     except (KeyError, IndexError, TypeError, ValueError):
@@ -84,7 +98,7 @@ def field(value, path, default=None):
 
 
 def set_field(value, path, data):
-    parts = path.split(".")
+    parts = path_parts(path)
     for part in parts[:-1]:
         value = value[part]
     value[parts[-1]] = data
@@ -135,27 +149,90 @@ def multipart_body(values):
     return body, "multipart/form-data; boundary=" + boundary
 
 
+def checked_url(value, prefixes=None):
+    """Validate the authority and path before attaching credentials or following a link."""
+    invalid = WorkflowError("The API URL is outside the allowed HTTPS locations.")
+    if not isinstance(value, str) or not re.fullmatch(r"https://[!-~]+", value) or "\\" in value or "#" in value:
+        raise invalid
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        raise invalid from None
+    if not re.fullmatch(r"[A-Za-z0-9.-]+(?::443)?", parsed.netloc) or not parsed.path.startswith("/"):
+        raise invalid
+    decoded = unquote(parsed.path)
+    if (
+        re.search(r"%(?:2f|5c|25)|%(?![a-f0-9]{2})", parsed.path, re.I)
+        or any(part in {".", ".."} for part in decoded.split("/"))
+        or re.search(r"[\x00-\x1f\x7f]", decoded)
+    ):
+        raise invalid
+    if prefixes is not None:
+        for prefix in prefixes:
+            target = urlsplit(prefix)
+            if target.netloc.lower() == parsed.netloc.lower() and (
+                parsed.path == target.path or target.path.endswith("/") and parsed.path.startswith(target.path)
+            ):
+                break
+        else:
+            raise invalid
+    return parsed
+
+
+async def restricted_fetch(context, url, *, binary=False, redirects=None, **kwargs):
+    """Avoid automatic redirects, cookie forwarding, credential injection and URL logging."""
+    try:
+        async with asyncio.timeout(30), aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session:
+            hops = 0
+            while True:
+                async with session.request(url=URL(url, encoded=True), allow_redirects=False, **kwargs) as response:
+                    if redirects and response.status in {301, 302, 303, 307, 308}:
+                        if hops >= redirects["max_hops"]:
+                            raise WorkflowError("Download redirect limit reached.")
+                        url = response.headers.get("Location")
+                        checked_url(url, redirects["allowed_prefixes"])
+                        kwargs = {"method": "GET"}
+                        hops += 1
+                        continue
+                    success = 200 <= response.status < 300
+                    if binary and not success:
+                        raise HTTPError(response.status, "Binary API request failed.")
+                    chunks, size = [], 0
+                    async for chunk in response.content.iter_chunked(65536):
+                        size += len(chunk)
+                        if size > FILE_LIMIT:
+                            raise WorkflowError("Response exceeds the 16 MiB inline limit.")
+                        chunks.append(chunk)
+                    data = b"".join(chunks)
+                    if not binary:
+                        try:
+                            data = json.loads(data) if data else None
+                        except (ValueError, UnicodeError):
+                            if success:
+                                raise WorkflowError("Invalid JSON response.") from None
+                            data = None
+                    if not success:
+                        raise HTTPError(response.status, "API request failed.", data)
+                    return FetchResponse(status=response.status, headers=dict(response.headers), data=data)
+    except WorkflowError:
+        raise
+    except (aiohttp.ClientError, TimeoutError, ValueError):
+        raise WorkflowError("The restricted API request failed.") from None
+
+
 async def binary_fetch(context, url, **kwargs):
-    """Use bytes directly: SDK 2.1's fetch decodes non-JSON responses as text."""
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-        async with session.request(url=url, allow_redirects=False, **kwargs) as response:
-            if not 200 <= response.status < 300:
-                raise HTTPError(response.status, "Binary API request failed.")
-            chunks, size = [], 0
-            async for chunk in response.content.iter_chunked(65536):
-                size += len(chunk)
-                if size > FILE_LIMIT:
-                    raise WorkflowError("Download exceeds the 16 MiB inline limit.")
-                chunks.append(chunk)
-            return FetchResponse(status=response.status, headers=dict(response.headers), data=b"".join(chunks))
+    """SDK 2.1 decodes non-JSON responses as text."""
+    return await restricted_fetch(context, url, binary=True, **kwargs)
 
 
-async def request(context, operation, values):
+async def request(context, operation, values, step):
     path_values = values.get("path", {})
     query = dict(values.get("query", {}))
     headers = dict(values.get("header", {}))
     encoded_query = []
     for parameter in operation["parameters"]:
+        if "url" in values and parameter["in"] != "header":
+            continue
         group = values.get(parameter["in"], {})
         name = parameter["name"]
         if name not in group:
@@ -187,7 +264,7 @@ async def request(context, operation, values):
                 query[name] = scalar(value)
         elif parameter["in"] == "header":
             headers[name] = scalar(group[name])
-    path = operation["path"]
+    path = "" if "url" in values else operation["path"]
     for name, value in path_values.items():
         encoded = quote(scalar(value), safe="")
         if encoded in {".", ".."}:
@@ -195,13 +272,47 @@ async def request(context, operation, values):
         path = path.replace("{" + name + "}", encoded)
     if re.search(r"\{[^}]+\}", path):
         raise WorkflowError("A required path value is missing.")
+    base = operation["base_url"]
+    if isinstance(base, dict):
+        url = base["template"]
+        for variable, definition in base["variables"].items():
+            value = values.get("server", {}).get(definition["input"])
+            if value not in definition["enum"]:
+                raise WorkflowError("Server input is outside its allowed values.")
+            url = url.replace("{" + variable + "}", value)
+        for variable, value in base["fixed"].items():
+            url = url.replace("{" + variable + "}", value)
+        base = url
+    url = base + path
+    external = False
+    if "url" in values or "next_url" in values:
+        if "url" in values:
+            url = values["url"]
+            checked_url(url, step["url"]["allowed_prefixes"])
+        if "next_url" in values:
+            target = checked_url(url)
+            url = values["next_url"]
+            page = checked_url(url)
+            if (target.netloc.lower(), target.path) != (page.netloc.lower(), page.path):
+                raise WorkflowError("Pagination URL changed the API origin or path.")
+        external = urlsplit(url).netloc.lower() != urlsplit(base).netloc.lower()
+        if external:
+            headers.clear()
+        query.clear()
+        encoded_query.clear()
     auth = operation["auth"]
-    if auth:
-        credential = context.auth.get("credentials", {}).get(auth["field"])
-        if not isinstance(credential, str) or not credential:
-            raise WorkflowError("An API credential is missing.")
-        target = headers if auth["in"] == "header" else query
-        target[auth["name"]] = auth["prefix"] + credential
+    if auth and not external:
+        for binding in auth.get("environment", [auth]):
+            if "env" in binding:
+                credential = os.environ.get(binding["env"])
+                if not credential or not credential.strip() or re.search(r"[\x00-\x1f\x7f]", credential):
+                    raise WorkflowError("An environment credential is missing or invalid.")
+            else:
+                credential = context.auth.get("credentials", {}).get(binding["field"])
+                if not isinstance(credential, str) or not credential:
+                    raise WorkflowError("An API credential is missing.")
+            target = headers if binding["in"] == "header" else query
+            target[binding["name"]] = binding["prefix"] + credential
     kwargs = {"method": operation["method"], "headers": headers, "params": query}
     if "body" in values:
         if not operation["body"]:
@@ -230,25 +341,25 @@ async def request(context, operation, values):
             kwargs["json"] = values["body"]
     elif operation["body"] and operation["body"]["required"]:
         raise WorkflowError("A required request body is missing.")
-    base = operation["base_url"]
-    if isinstance(base, dict):
-        url = base["template"]
-        for variable, definition in base["variables"].items():
-            value = values.get("server", {}).get(definition["input"])
-            if value not in definition["enum"]:
-                raise WorkflowError("Server input is outside its allowed values.")
-            url = url.replace("{" + variable + "}", value)
-        for variable, value in base["fixed"].items():
-            url = url.replace("{" + variable + "}", value)
-        base = url
-    url = base + path
     if encoded_query:
         names = [name for name, _ in encoded_query]
         if set(names) & set(query) or (auth and auth["in"] == "query" and auth["name"] in names):
             raise WorkflowError("Encoded query fields collide with another parameter.")
         url += "?" + urlencode(encoded_query, quote_via=quote)
     binary = [model.get("binary", False) for model in operation.get("response_media", {}).values()]
-    response = await (binary_fetch(context, url, **kwargs) if any(binary) else context.fetch(url, **kwargs))
+    if any(binary):
+        response = await binary_fetch(context, url, redirects=step.get("redirects"), **kwargs)
+    elif (
+        "url" in values
+        or "response_headers" in step
+        or step.get("pagination", {}).get("mode") == "url"
+        or (auth and auth.get("environment"))
+        # SDK fetch would add a bearer token even to an explicitly public endpoint.
+        or (not auth and (context.auth or {}).get("auth_type") == "PlatformOauth2")
+    ):
+        response = await restricted_fetch(context, url, **kwargs)
+    else:
+        response = await context.fetch(url, **kwargs)
     response_schema = operation["responses"].get(str(response.status))
     if response_schema is None:
         raise WorkflowError("The API returned an undeclared response status.")
@@ -266,7 +377,13 @@ async def request(context, operation, values):
         # The SDK normalizes only some empty 2xx statuses to None.
         body = None
     check(body, response_schema, "response body")
-    return {"body": body}
+    result = {"body": body}
+    if "response_headers" in step:
+        headers = {key.lower(): value for key, value in response.headers.items()}
+        result["headers"] = {
+            name: headers[name.lower()] for name in step["response_headers"] if name.lower() in headers
+        }
+    return result
 
 
 async def execute_step(context, operation, values, step):
@@ -278,50 +395,92 @@ async def execute_step(context, operation, values, step):
         if rule["mode"] == "page":
             query[rule["parameter"]] = rule["start"]
         for _ in range(rule["max_pages"]):
-            response = await request(context, operation, values)
+            response = await request(context, operation, values, step)
             page_items = field(response["body"], rule["items"])
             if not isinstance(page_items, list):
                 raise WorkflowError("Pagination items are missing.")
             items.extend(page_items)
             if len(items) > rule["max_items"]:
                 raise WorkflowError("Pagination item limit reached.")
-            cursor = field(response["body"], rule["next"]) if rule["mode"] == "cursor" else None
-            if rule["mode"] == "cursor" and not cursor or rule["mode"] == "page" and not page_items:
+            cursor = field(response["body"], rule["next"]) if rule["mode"] != "page" else None
+            if rule["mode"] != "page" and not cursor or rule["mode"] == "page" and not page_items:
                 set_field(response["body"], rule["items"], items)
                 return response
-            if rule["mode"] == "cursor":
+            if rule["mode"] != "page":
                 if cursor in seen:
                     raise WorkflowError("Pagination cursor repeated.")
                 seen.add(cursor)
-                query[rule["parameter"]] = cursor
+                if rule["mode"] == "url":
+                    values["next_url"] = cursor
+                else:
+                    query[rule["parameter"]] = cursor
             else:
                 query[rule["parameter"]] += 1
         raise WorkflowError("Pagination page limit reached; results are incomplete.")
     if "poll" in step:
         rule = step["poll"]
+        resumable = rule.get("on_limit") == "return_pending"
+        last_pending = None
+        deadline = asyncio.timeout(rule["timeout"])
         try:
-            async with asyncio.timeout(rule["timeout"]):
+            async with deadline:
                 for attempt in range(rule["max_attempts"]):
-                    response = await request(context, operation, values)
+                    response = await request(context, operation, values, step)
                     status = field(response["body"], rule["status"])
+                    if status is None:
+                        raise WorkflowError("Poll status is missing.")
                     if status in rule["complete"]:
+                        if resumable:
+                            response["pending"] = False
                         return response
                     if status in rule["failed"]:
                         raise WorkflowError("Polled operation reached a failure state.")
+                    last_pending = response
                     if attempt + 1 < rule["max_attempts"]:
                         await asyncio.sleep(rule["interval"])
         except TimeoutError:
+            if deadline.expired() and resumable and last_pending is not None:
+                return {**last_pending, "pending": True}
             raise WorkflowError("Polling timed out.") from None
+        if resumable:
+            return {**last_pending, "pending": True}
         raise WorkflowError("Polling attempt limit reached.")
-    return await request(context, operation, values)
+    return await request(context, operation, values, step)
 
 
-def mapped_error(exception, mapping, context):
+def iteration_scopes(step, inputs, steps):
+    """Check the count before sending the first request."""
+    rule = step["foreach"]
+    items = resolve({"from": rule["from"]}, inputs, steps)
+    if not isinstance(items, list):
+        raise WorkflowError("foreach requires an array.")
+    if len(items) > rule["max_items"]:
+        raise WorkflowError("foreach item limit exceeded.")
+    return [{**steps, step["id"]: {"item": item}} for item in items]
+
+
+async def execute_foreach(context, operation, inputs, steps, step):
+    bodies = []
+    for scope in iteration_scopes(step, inputs, steps):
+        values = arguments(step["arguments"], inputs, scope)
+        values["server"] = inputs
+        response = await execute_step(context, operation, values, step)
+        bodies.append(response["body"])
+    return {"body": bodies}
+
+
+def mapped_error(exception, mapping, context, auth=None):
     secrets = [
         value
-        for value in getattr(context, "auth", {}).get("credentials", {}).values()
+        for value in (getattr(context, "auth", None) or {}).get("credentials", {}).values()
         if isinstance(value, str) and value
     ]
+
+    for binding in (auth or {}).get("environment", []):
+        value = os.environ.get(binding["env"])
+        if value:
+            secrets.append(value)
+    secrets.sort(key=len, reverse=True)
 
     def redact(text):
         for secret in secrets:

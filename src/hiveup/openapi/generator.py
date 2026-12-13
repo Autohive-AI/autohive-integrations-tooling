@@ -20,10 +20,12 @@ from jsonschema import Draft4Validator
 
 from hiveup import __version__
 
+from . import custom
 from . import runtime as runtime_support
 from .errors import GenerationError, require
+from .iteration import iteration_scope
 from .schemas import aggregate_schema, file_schema, schema, schema_child, schema_types
-from .runtime import WorkflowError, arguments, condition_matches, resolve, set_field
+from .runtime import WorkflowError, arguments, checked_url, condition_matches, path_parts, resolve, set_field
 from .provenance import GENERATOR_VERSION, MANIFEST, snapshot
 
 
@@ -241,10 +243,49 @@ def authentication(operation, spec):
     if security == []:
         return None
     require(
-        isinstance(security, list) and len(security) == 1 and isinstance(security[0], dict) and len(security[0]) == 1,
+        isinstance(security, list) and len(security) == 1 and isinstance(security[0], dict) and security[0],
         "Only one required security scheme is supported; alternatives and combinations are unsupported.",
     )
-    name, scopes = next(iter(security[0].items()))
+    environment = spec.get("environment_credentials", {})
+    if set(security[0]) & set(environment):
+        require(set(security[0]) <= set(environment), "Cannot mix environment and other credentials in one operation.")
+        bindings = []
+        for name, scopes in security[0].items():
+            require(not scopes and isinstance(scopes, list), "Environment credentials cannot request OAuth scopes.")
+            binding = security_binding(name, scopes, spec)
+            require(
+                binding["in"] == "header" or len(security[0]) == 1,
+                "Combined environment credentials require header schemes.",
+            )
+            if binding["in"] == "header":
+                require(
+                    re.fullmatch(r"[A-Za-z0-9_-]+", binding["name"])
+                    and binding["name"].lower()
+                    not in {
+                        "host",
+                        "content-type",
+                        "content-length",
+                        "cookie",
+                        "transfer-encoding",
+                        "connection",
+                        "proxy-authorization",
+                        "upgrade",
+                        "trailer",
+                        "te",
+                    },
+                    "Invalid environment credential header.",
+                )
+            require(
+                all(item["name"].lower() != binding["name"].lower() for item in bindings),
+                "Environment credential headers must be distinct.",
+            )
+            bindings.append({**binding, "env": environment[name], "scheme": name})
+        return {"environment": bindings, "name": bindings[0]["name"], "in": bindings[0]["in"]}
+    require(len(security[0]) == 1, "Only one required security scheme is supported.")
+    return security_binding(*next(iter(security[0].items())), spec)
+
+
+def security_binding(name, scopes, spec):
     require(
         isinstance(scopes, list) and all(isinstance(scope, str) for scope in scopes), "OAuth scopes must be strings."
     )
@@ -253,6 +294,9 @@ def authentication(operation, spec):
     definition = definitions[name]
     require(isinstance(definition, dict), "Security scheme definitions must be objects.")
     if definition.get("type") == "oauth2":
+        require(
+            name not in spec.get("environment_credentials", {}), "Environment credentials require bearer or API keys."
+        )
         platform = spec.get("platform_auth")
         require(platform is not None, "OAuth operations require explicit platform auth metadata.")
         require(set(scopes) <= set(platform["scopes"]), "Platform auth metadata is missing required OAuth scopes.")
@@ -345,8 +389,8 @@ def operation_model(spec, path, item, method, operation):
             "Cookie parameters are not supported.",
         )
         require(
-            isinstance(name, str) and name and "." not in name,
-            "Parameter names must be nonempty and cannot contain dots.",
+            isinstance(name, str) and name,
+            "Parameter names must be nonempty.",
         )
         require(
             not parameter.get("allowReserved") and not parameter.get("allowEmptyValue"),
@@ -420,7 +464,11 @@ def operation_model(spec, path, item, method, operation):
             "Reserved headers must not be operation parameters.",
         )
         require(
-            not auth or (location, name.lower()) != (auth["in"], auth["name"].lower()),
+            not auth
+            or all(
+                (location, name.lower()) != (binding["in"], binding["name"].lower())
+                for binding in auth.get("environment", [auth])
+            ),
             "Auth parameters must use securitySchemes.",
         )
     body = None
@@ -434,6 +482,7 @@ def operation_model(spec, path, item, method, operation):
         }
     responses = {}
     response_media = {}
+    response_headers = []
     require(isinstance(operation.get("responses"), dict), "Operation responses must be an object.")
     for status, response in operation.get("responses", {}).items():
         status = str(status)
@@ -448,6 +497,13 @@ def operation_model(spec, path, item, method, operation):
                 if "content" in response
                 else {"schema": {"type": "null"}, "content_type": None, "binary": False}
             )
+            declared = response.get("headers", {})
+            require(isinstance(declared, dict), "Response headers must be an object.")
+            for header, definition in declared.items():
+                if isinstance(definition, dict) and isinstance(definition.get("schema"), dict):
+                    model = definition["schema"]
+                    if model.get("type") == "string":
+                        response_headers.append(header.lower())
             responses[status] = media["schema"]
             response_media[status] = {key: media[key] for key in ("content_type", "binary")}
         elif status.upper() == "2XX":
@@ -466,6 +522,7 @@ def operation_model(spec, path, item, method, operation):
         "body": body,
         "responses": responses,
         "response_media": response_media,
+        "response_headers": response_headers,
         "error_statuses": [str(status) for status in operation["responses"] if re.fullmatch(r"[45]\d\d", str(status))],
     }
 
@@ -524,7 +581,7 @@ def referenced_schema(binding, inputs, steps, *, allow_optional=False):
         )
         return {"type": kind}
     require(isinstance(binding["from"], str), "Binding references must be strings.")
-    parts = binding["from"].split(".")
+    parts = path_parts(binding["from"])
     require(len(parts) >= 2 and parts[0] in {"inputs", "steps"}, "References must start with inputs. or steps.")
     current = inputs if parts[0] == "inputs" else object_schema(steps)
     for part in parts[1:]:
@@ -604,7 +661,7 @@ def validate_arguments(bindings, operation, inputs, steps):
                     binding["optional"] is True
                     and not declared[(group, name)]["required"]
                     and binding.get("from", "").startswith("inputs.")
-                    and binding["from"].count(".") == 1,
+                    and len(path_parts(binding["from"])) == 2,
                     "optional is only supported for direct optional action inputs.",
                 )
     require(
@@ -669,7 +726,8 @@ def automatic_action(operation_id, operation, description):
         properties[name] = parameter["schema"]
         if parameter["required"]:
             required.append(name)
-        binding = {"from": f"inputs.{name}"}
+        escaped_name = name.replace("\\", "\\\\").replace(".", "\\.")
+        binding = {"from": f"inputs.{escaped_name}"}
         if not parameter["required"]:
             binding["optional"] = True
         bindings.setdefault(parameter["in"], {})[name] = binding
@@ -748,13 +806,14 @@ def literal(value):
     return pprint.pformat(value, width=100, sort_dicts=True)
 
 
-def render(config, actions, operations, module):
+def render(config, actions, operations, module, custom_configs, records):
     runtime = Path(__file__).with_name("runtime.py").read_text(encoding="utf-8")
     header = f"# Generated by HiveUp OpenAPI generator {GENERATOR_VERSION} (HiveUp {__version__}).\n"
+    sdk_names = "ActionError, ActionHandler, ActionResult, Integration" if actions else "ActionHandler, Integration"
     source = header + (
         '"""Generated by HiveUp. Edit the source spec/workflow and regenerate."""\n\n'
         "from pathlib import Path\n\n"
-        "from autohive_integrations_sdk import ActionError, ActionHandler, ActionResult, Integration\n\n"
+        f"from autohive_integrations_sdk import {sdk_names}\n\n"
     )
     # Embed helpers in the entry point so imports cannot collide across integrations.
     source += (
@@ -766,6 +825,10 @@ def render(config, actions, operations, module):
     )
     source += f'\n\n{module} = Integration.load(Path(__file__).with_name("config.json"))\n'
     source += f"\n# hiveup:begin operations\nOPERATIONS = {literal(operations)}\n# hiveup:end operations\n"
+    if custom_configs:
+        source += custom.LOADER
+        for name, model in custom_configs.items():
+            source += custom.registration(module, name, records[name]["handler"], model)
     test_cases = []
     empty_cases = []
     for index, (name, action) in enumerate(actions.items()):
@@ -776,13 +839,25 @@ def render(config, actions, operations, module):
             source += f"        if {field!r} in inputs:\n            action_inputs[{field!r}] = inputs[{field!r}]\n"
         source += "        steps = {}\n        try:\n"
         for step in action["steps"]:
+            url_arg = (
+                f"'url': resolve({literal({'from': step['url']['from']})}, action_inputs, steps), "
+                if "url" in step
+                else ""
+            )
             call = (
                 f"            steps[{step['id']!r}] = await execute_step(\n"
                 f"                context, OPERATIONS[{step['operation']!r}],\n"
                 f"                {{**arguments({literal(step['arguments'])}, action_inputs, steps),\n"
-                "                 'server': action_inputs},\n"
+                f"                 {url_arg}'server': action_inputs}},\n"
                 f"                {literal(step)},\n            )\n"
             )
+            if "foreach" in step:
+                call = (
+                    f"            steps[{step['id']!r}] = await execute_foreach(\n"
+                    f"                context, OPERATIONS[{step['operation']!r}],\n"
+                    f"                action_inputs, steps, {literal(step)},\n"
+                    "            )\n"
+                )
             policy = step.get("on_http_error", {})
             if policy:
                 source += "            try:\n" + "\n".join("    " + line for line in call.splitlines()) + "\n"
@@ -793,7 +868,8 @@ def render(config, actions, operations, module):
                         source += f"                    return ActionResult(data={literal(rule['return'])})\n"
                     else:
                         source += "                    return ActionError(message=mapped_error(\n"
-                        source += f"                        exc, {literal(rule['error'])}, context))\n"
+                        source += f"                        exc, {literal(rule['error'])}, context,\n"
+                        source += f"                        OPERATIONS[{step['operation']!r}]['auth']))\n"
                 source += "                raise\n"
             else:
                 source += call
@@ -814,11 +890,26 @@ def render(config, actions, operations, module):
             "        except WorkflowError as exc:\n            return ActionError(message=str(exc))\n"
             "        except HTTPError as exc:\n            return ActionError(\n"
             '                message=f"An API request failed (HTTP {exc.status}).'
-            + (" Earlier steps may have completed." if len(action["steps"]) > 1 else "")
+            + (
+                " Earlier calls may have completed."
+                if any("foreach" in s for s in action["steps"])
+                else " Earlier steps may have completed."
+                if len(action["steps"]) > 1
+                else ""
+            )
             + '")\n'
         )
         source += f"# hiveup:end action {name}\n"
-        inputs = sample(config["actions"][name]["input_schema"])
+        input_schema = config["actions"][name]["input_schema"]
+        inputs = sample(input_schema)
+        url_samples = {
+            step["url"]["from"]: step["url"]["allowed_prefixes"][0] for step in action["steps"] if "url" in step
+        }
+        for ref, example in url_samples.items():
+            parts = path_parts(ref)
+            if parts[0] == "inputs" and len(parts) == 2 and inputs.get(parts[1]) == "example":
+                inputs[parts[1]] = example
+        require(Draft4Validator(input_schema).is_valid(inputs), "Supply a valid URL example in the input schema.")
         step_samples, responses = {}, []
         for step in action["steps"]:
             operation = operations[step["operation"]]
@@ -838,21 +929,29 @@ def render(config, actions, operations, module):
                     }
                 )
             try:
-                values = arguments(step["arguments"], inputs, step_samples)
+                if "url" in step:
+                    checked_url(resolve(step["url"], inputs, step_samples), step["url"]["allowed_prefixes"])
+                scopes = (
+                    runtime_support.iteration_scopes(step, inputs, step_samples)
+                    if "foreach" in step
+                    else [step_samples]
+                )
+                requests = [arguments(step["arguments"], inputs, scope) for scope in scopes]
             except WorkflowError as exc:
                 raise GenerationError(f"Test samples for {name} cannot resolve arguments: {exc}") from None
-            for parameter in operation["parameters"]:
-                group = values.get(parameter["in"], {})
-                if parameter["name"] in group:
+            for values in requests:
+                for parameter in operation["parameters"]:
+                    group = values.get(parameter["in"], {})
+                    if parameter["name"] in group:
+                        require(
+                            Draft4Validator(parameter["schema"]).is_valid(group[parameter["name"]]),
+                            f"Test sample for {name} does not match a request parameter. Add schema examples.",
+                        )
+                if "body" in values:
                     require(
-                        Draft4Validator(parameter["schema"]).is_valid(group[parameter["name"]]),
-                        f"Test sample for {name} does not match a request parameter. Add schema examples.",
+                        Draft4Validator(operation["body"]["schema"]).is_valid(values["body"]),
+                        f"Test sample for {name} does not match the request body. Add schema examples.",
                     )
-            if "body" in values:
-                require(
-                    Draft4Validator(operation["body"]["schema"]).is_valid(values["body"]),
-                    f"Test sample for {name} does not match the request body. Add schema examples.",
-                )
             status = min(operation["responses"])
             body = sample(operation["responses"][status])
             if "poll" in step:
@@ -867,7 +966,7 @@ def render(config, actions, operations, module):
                     set_field(body, pagination["next"], terminal)
                     if not Draft4Validator(operation["responses"][status]).is_valid(body):
                         parent = body
-                        parts = pagination["next"].split(".")
+                        parts = path_parts(pagination["next"])
                         for part in parts[:-1]:
                             parent = parent[part]
                         del parent[parts[-1]]
@@ -876,8 +975,18 @@ def render(config, actions, operations, module):
                 "Cannot create a valid terminal workflow sample. Add a compatible response example.",
             )
             step_samples[step["id"]] = {"body": body}
+            if step.get("poll", {}).get("on_limit") == "return_pending":
+                step_samples[step["id"]]["pending"] = False
             response_data = b"example" if operation["response_media"][status]["binary"] else body
-            responses.append({"status": int(status), "data": response_data})
+            if "foreach" in step:
+                step_samples[step["id"]]["body"] = [body for _ in scopes]
+            headers = {
+                key: url_samples.get(f"steps.{step['id']}.headers.{key}", "example")
+                for key in step.get("response_headers", [])
+            }
+            if headers:
+                step_samples[step["id"]]["headers"] = headers
+            responses.extend({"status": int(status), "data": response_data, "headers": headers} for _ in scopes)
         try:
             output = {key: resolve(binding, inputs, step_samples) for key, binding in action["outputs"].items()}
         except WorkflowError as exc:
@@ -894,6 +1003,11 @@ def render(config, actions, operations, module):
         else {}
     )
     fixture_auth = literal(envelope).replace(repr("offline-test-value"), "credential_value")
+    environment_names = {
+        binding["env"]
+        for operation in operations.values()
+        for binding in (operation["auth"] or {}).get("environment", [])
+    }
     tests = (
         '"""Generated contract tests. Add provider-specific request and live tests before release."""\n'
         "import pytest\nfrom autohive_integrations_sdk import FetchResponse, ResultType\n"
@@ -902,7 +1016,7 @@ def render(config, actions, operations, module):
         f"CASES = {literal(test_cases)}\n\n"
         '@pytest.mark.parametrize("case", CASES, ids=lambda case: case["action"])\n'
         "async def test_success(case, mock_context):\n"
-        "    mock_context.fetch.side_effect = [FetchResponse(headers={}, **response)\n"
+        "    mock_context.fetch.side_effect = [FetchResponse(**response)\n"
         '                                      for response in case["responses"]]\n'
         f'    result = await {module}.execute_action(case["action"], case["inputs"], mock_context)\n'
         "    assert result.type == ResultType.ACTION\n"
@@ -916,6 +1030,15 @@ def render(config, actions, operations, module):
         "    assert result.type == ResultType.ACTION_ERROR\n"
         "    assert mock_context.fetch.await_count == 1\n"
     )
+    if not test_cases:
+        tests = (
+            '"""Check the registration and contracts of custom actions."""\n'
+            "import pytest\n"
+            f"from {module} import {module}\n\n"
+            "pytestmark = [pytest.mark.unit, pytest.mark.asyncio]\n"
+        )
+    if custom_configs:
+        tests += custom.registration_tests(module, custom_configs)
     if empty_cases:
         tests = tests.replace(
             "from autohive_integrations_sdk import FetchResponse, ResultType",
@@ -926,7 +1049,7 @@ def render(config, actions, operations, module):
             '@pytest.mark.parametrize("case", EMPTY_CASES)\n'
             "async def test_expected_empty_result(case, mock_context):\n"
             "    mock_context.fetch.side_effect = [\n"
-            '        *[FetchResponse(headers={}, **value) for value in case["responses"]],\n'
+            '        *[FetchResponse(**value) for value in case["responses"]],\n'
             '        HTTPError(status=case["status"], message="offline expected absence"),\n'
             "    ]\n"
             f'    result = await {module}.execute_action(case["action"], case["inputs"], mock_context)\n'
@@ -939,11 +1062,17 @@ def render(config, actions, operations, module):
         "sys.path.insert(0, str(Path(__file__).resolve().parents[1]))\n\n\n"
         f"import {module} as generated_module\n\n"
         "@pytest.fixture\ndef mock_context(monkeypatch):\n    context = MagicMock()\n    context.fetch = AsyncMock()\n"
-        "    async def binary_mock(context, url, **kwargs):\n        return await context.fetch(url, **kwargs)\n"
-        "    monkeypatch.setattr(generated_module, 'binary_fetch', binary_mock)\n"
+        "    async def transport_mock(context, url, **kwargs):\n        return await context.fetch(url, **kwargs)\n"
+        "    def block_network(*args, **kwargs):\n        pytest.fail('Unexpected network access in contract test')\n"
+        "    monkeypatch.setattr(generated_module.aiohttp, 'ClientSession', block_network)\n"
+        "    monkeypatch.setattr(generated_module, 'binary_fetch', transport_mock)\n"
+        "    monkeypatch.setattr(generated_module, 'restricted_fetch', transport_mock)\n"
         + ('    credential_value = "offline-test-value"  # nosec B105 - offline test credential\n' if auth else "")
+        + "".join(f"    monkeypatch.setenv({name!r}, 'offline-test-value')\n" for name in sorted(environment_names))
         + f"    context.auth = {fixture_auth}\n    return context\n"
     )
+    if custom_configs:
+        conftest += f"\n@pytest.fixture\ndef generated_integration():\n    return generated_module.{module}\n"
     return (
         format_python(source),
         *(
@@ -994,22 +1123,86 @@ def placeholder_icon():
 
 
 def response_field(operation, path):
-    require(isinstance(path, str) and path and all(path.split(".")), "Response field paths must be nonempty strings.")
+    require(isinstance(path, str) and path and all(path_parts(path)), "Response field paths must be nonempty strings.")
     current = success_schema(operation)
-    for part in path.split("."):
+    for part in path_parts(path):
         current = schema_child(current, part)
         require(current is not None, f"Unknown response field: {path}")
     return current
 
 
+def validate_prefixes(rule):
+    prefixes = rule.get("allowed_prefixes")
+    require(isinstance(prefixes, list) and prefixes, "URL rules need nonempty allowed_prefixes.")
+    for prefix in prefixes:
+        try:
+            parsed = checked_url(prefix)
+        except WorkflowError as exc:
+            raise GenerationError(str(exc)) from None
+        require(
+            "?" not in prefix and "*" not in prefix and parsed.path.strip("/"),
+            "URL prefixes need a specific path and no query or wildcard.",
+        )
+
+
 def validate_step_options(step, operation, inputs, steps):
+    if "response_headers" in step:
+        names = step["response_headers"]
+        require(isinstance(names, list) and names, "response_headers must be a nonempty list.")
+        require("foreach" not in step, "foreach does not expose response headers.")
+        for name in names:
+            require(
+                isinstance(name, str)
+                and re.fullmatch(r"[a-zA-Z0-9_-]+", name)
+                and name.lower() in operation["response_headers"]
+                and name.lower() not in {"cookie", "set-cookie", "authorization", "proxy-authorization"},
+                "Response headers must name declared, non-sensitive string headers.",
+            )
+    if "url" in step:
+        rule = step["url"]
+        keys(rule, {"from", "allowed_prefixes"}, "url")
+        validate_prefixes(rule)
+        source = referenced_schema({"from": rule.get("from")}, inputs, steps)
+        require(source.get("type") == "string", "Dynamic URL sources must be strings.")
+        require("foreach" not in step, "foreach does not accept a dynamic URL.")
+        require(
+            isinstance(step["arguments"], dict) and not ({"path", "query"} & step["arguments"].keys()),
+            "Dynamic URLs replace path and query arguments.",
+        )
+        require(
+            "pagination" not in step
+            or isinstance(step["pagination"], dict)
+            and step["pagination"].get("mode") == "url",
+            "Dynamic URLs require URL pagination.",
+        )
+    if "redirects" in step:
+        rule = step["redirects"]
+        keys(rule, {"allowed_prefixes", "max_hops"}, "redirects")
+        validate_prefixes(rule)
+        hops = rule.setdefault("max_hops", 3)
+        require(type(hops) is int and 1 <= hops <= 5, "Redirect max_hops must be between 1 and 5.")
+        require(
+            operation["method"] == "GET"
+            and not operation["body"]
+            and all(media["binary"] for media in operation["response_media"].values()),
+            "Redirects require binary GET downloads without a request body.",
+        )
+    if "url" in step or isinstance(step.get("pagination"), dict) and step["pagination"].get("mode") == "url":
+        require(
+            operation["method"] == "GET" and not operation["body"], "Dynamic URLs require GET without a request body."
+        )
+        require(
+            not operation["auth"] or operation["auth"]["in"] != "query",
+            "Dynamic URLs do not allow query authentication.",
+        )
+
     require(not ("pagination" in step and "poll" in step), "A step cannot combine pagination and polling.")
     if "pagination" in step:
         rule = step["pagination"]
         keys(rule, {"mode", "items", "parameter", "next", "max_pages", "max_items", "start"}, "pagination")
         require(
-            isinstance(rule.get("mode"), str) and rule["mode"] in {"cursor", "page"},
-            "Pagination mode must be cursor or page.",
+            isinstance(rule.get("mode"), str) and rule["mode"] in {"cursor", "page", "url"},
+            "Pagination mode must be cursor, page or url.",
         )
         require(operation["method"] == "GET", "Pagination supports GET operations only.")
         require(
@@ -1018,7 +1211,10 @@ def validate_step_options(step, operation, inputs, steps):
         parameter = next(
             (p for p in operation["parameters"] if p["in"] == "query" and p["name"] == rule.get("parameter")), None
         )
-        require(parameter is not None, "Pagination parameter must name a query parameter.")
+        if rule["mode"] == "url":
+            require("parameter" not in rule, "URL pagination does not accept a parameter.")
+        else:
+            require(parameter is not None, "Pagination parameter must name a query parameter.")
         require(
             rule.get("parameter") not in step.get("arguments", {}).get("query", {}),
             "Pagination owns its query parameter.",
@@ -1026,16 +1222,17 @@ def validate_step_options(step, operation, inputs, steps):
         for field, limit, default in (("max_pages", 100, 10), ("max_items", 10000, 1000)):
             rule.setdefault(field, default)
             require(type(rule[field]) is int and 1 <= rule[field] <= limit, f"Pagination {field} exceeds its limit.")
-        if rule["mode"] == "cursor":
-            require(
-                parameter["schema"].get("type") == "string" and not parameter["required"],
-                "Cursor parameters must be optional strings.",
-            )
+        if rule["mode"] != "page":
+            if rule["mode"] == "cursor":
+                require(
+                    parameter["schema"].get("type") == "string" and not parameter["required"],
+                    "Cursor parameters must be optional strings.",
+                )
             require(
                 schema_types(response_field(operation, rule.get("next"))) <= {"string", "null"},
                 "Next cursors must be strings or null.",
             )
-            require("start" not in rule, "Cursor pagination does not accept start.")
+            require("start" not in rule, "Cursor and URL pagination do not accept start.")
         else:
             require(parameter["schema"].get("type") == "integer", "Page parameters must be integers.")
             require("next" not in rule, "Page pagination stops on an empty items array.")
@@ -1043,7 +1240,8 @@ def validate_step_options(step, operation, inputs, steps):
             require(type(rule["start"]) is int and rule["start"] >= 0, "Page start must be a nonnegative integer.")
     if "poll" in step:
         rule = step["poll"]
-        keys(rule, {"status", "complete", "failed", "max_attempts", "interval", "timeout"}, "poll")
+        keys(rule, {"status", "complete", "failed", "max_attempts", "interval", "timeout", "on_limit"}, "poll")
+        require(rule.get("on_limit", "error") in ("error", "return_pending"), "Invalid poll on_limit policy.")
         require(operation["method"] == "GET", "Polling supports GET operations only.")
         status_schema = response_field(operation, rule.get("status"))
         require(status_schema.get("type") in ("string", "integer", "boolean"), "Poll status must be scalar.")
@@ -1120,6 +1318,7 @@ def generate(spec, name, output, workflow=None, selected=None):
             "typing",
             "yaml",
             "jsonschema",
+            "yarl",
             "autohive_integrations_sdk",
             "resolve",
             "request",
@@ -1141,11 +1340,31 @@ def generate(spec, name, output, workflow=None, selected=None):
     workflow = {} if workflow is None else workflow
     keys(
         workflow,
-        {"actions", "description", "display_name", "version", "endpoint_filters", "auth", "server_variables"},
+        {
+            "actions",
+            "description",
+            "display_name",
+            "version",
+            "endpoint_filters",
+            "auth",
+            "server_variables",
+            "environment_credentials",
+        },
         "workflow",
     )
     if "auth" in workflow:
         platform_auth(workflow["auth"])
+    environment = workflow.get("environment_credentials", {})
+    require(isinstance(environment, dict), "environment_credentials must be a mapping.")
+    for scheme, variable in environment.items():
+        require(
+            isinstance(scheme, str) and scheme in components.get("securitySchemes", {}),
+            "Unknown environment credential scheme.",
+        )
+        require(
+            isinstance(variable, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", variable),
+            "Environment credentials must name environment variables.",
+        )
     require(isinstance(workflow.get("server_variables", {}), dict), "server_variables must be an object.")
     has_filters = "endpoint_filters" in workflow
     if has_filters:
@@ -1178,8 +1397,16 @@ def generate(spec, name, output, workflow=None, selected=None):
     raw_actions = workflow.get("actions")
     if "actions" in workflow:
         require(isinstance(raw_actions, dict) and raw_actions, "Workflow actions must be a nonempty object.")
+        for action_name in raw_actions:
+            require(identifier(action_name) == action_name, "Workflow action names must use snake_case.")
+    custom_configs, custom_files, records = custom.prepare_custom(workflow, module, load_document)
+    # A Python replacement may cover an operation whose OpenAPI schema is unsupported.
+    automatic_ids = [op for op in automatic_ids if identifier(op) not in custom_configs]
+    if "actions" in workflow:
         wanted = []
-        for action in raw_actions.values():
+        for action_name, action in raw_actions.items():
+            if action_name in custom_configs:
+                continue
             if isinstance(action, dict) and "operation" in action:
                 require(isinstance(action["operation"], str), "Single-call actions need an operationId.")
                 wanted.append(action["operation"])
@@ -1196,7 +1423,7 @@ def generate(spec, name, output, workflow=None, selected=None):
     else:
         wanted = [] if has_filters else list(indexed) if selected is None else selected
     wanted = [*wanted, *automatic_ids]
-    require(wanted, "No operations selected.")
+    require(wanted or custom_configs, "No operations selected.")
     operations = {}
     server_names = set()
     for operation_id in sorted(set(wanted)):
@@ -1216,11 +1443,12 @@ def generate(spec, name, output, workflow=None, selected=None):
             "security": spec.get("security", []),
             "components": {"securitySchemes": dereference(components.get("securitySchemes", {}), spec, named_map=True)},
             "platform_auth": workflow.get("auth"),
+            "environment_credentials": environment,
             "server_variables": workflow.get("server_variables", {}),
         }
         operations[operation_id] = operation_model(auth_spec, path, merged, method, resolved)
     require(not (set(workflow.get("server_variables", {})) - server_names), "Unknown server_variables override.")
-    explicit_actions = {} if raw_actions is None else raw_actions
+    explicit_actions = {key: value for key, value in (raw_actions or {}).items() if key not in custom_configs}
     automatic_ids = automatic_ids if has_filters else list(operations) if raw_actions is None else []
     raw_actions = {}
     automatic_names = set()
@@ -1237,7 +1465,16 @@ def generate(spec, name, output, workflow=None, selected=None):
         if "operation" in action:
             keys(
                 action,
-                {"operation", "description", "display_name", "on_http_error", "pagination", "poll"},
+                {
+                    "operation",
+                    "description",
+                    "display_name",
+                    "on_http_error",
+                    "pagination",
+                    "poll",
+                    "redirects",
+                    "response_headers",
+                },
                 "single-call action",
             )
             operation_id = action["operation"]
@@ -1245,11 +1482,15 @@ def generate(spec, name, output, workflow=None, selected=None):
                 action.get("description") or indexed[operation_id][3].get("summary") or f"Call {operation_id}."
             )
             normalized = automatic_action(operation_id, operations[operation_id], description)
-            for option in ("on_http_error", "pagination", "poll"):
+            for option in ("on_http_error", "pagination", "poll", "redirects", "response_headers"):
                 if option in action:
                     normalized["steps"][0][option] = action[option]
+            if "response_headers" in action:
+                normalized["outputs"]["headers"] = {"from": "steps.call.headers"}
             if "display_name" in action:
                 normalized["display_name"] = action["display_name"]
+            if isinstance(action.get("poll"), dict) and action["poll"].get("on_limit") == "return_pending":
+                normalized["outputs"]["pending"] = {"from": "steps.call.pending"}
             if "pagination" in action:
                 parameter = action["pagination"].get("parameter") if isinstance(action["pagination"], dict) else None
                 normalized["steps"][0]["arguments"].get("query", {}).pop(parameter, None)
@@ -1277,7 +1518,10 @@ def generate(spec, name, output, workflow=None, selected=None):
         isinstance(config["version"], str) and re.fullmatch(r"\d+\.\d+\.\d+", config["version"]),
         "Version must be MAJOR.MINOR.PATCH.",
     )
-    auths = [operation["auth"] for operation in operations.values() if operation["auth"]]
+    all_auths = [operation["auth"] for operation in operations.values() if operation["auth"]]
+    used = {binding["scheme"] for auth in all_auths for binding in auth.get("environment", [])}
+    require(used == set(environment), "Unused environment credential scheme.")
+    auths = [auth for auth in all_auths if "environment" not in auth]
     if auths:
         require(all(auth == auths[0] for auth in auths), "Selected operations must share one auth scheme.")
         field = auths[0]["field"]
@@ -1297,7 +1541,7 @@ def generate(spec, name, output, workflow=None, selected=None):
         }
     if "auth" in workflow:
         require(
-            auths and all(auth["field"] == "access_token" for auth in auths),
+            (auths or custom_configs) and all(auth["field"] == "access_token" for auth in auths),
             "Platform auth requires bearer or OAuth2 operations.",
         )
         config["auth"] = {"type": "platform", **workflow["auth"]}
@@ -1317,13 +1561,30 @@ def generate(spec, name, output, workflow=None, selected=None):
         step_schemas = {}
         empty_schemas = []
         for step in raw["steps"]:
-            keys(step, {"id", "operation", "arguments", "on_http_error", "when", "pagination", "poll"}, "step")
+            keys(
+                step,
+                {
+                    "id",
+                    "operation",
+                    "arguments",
+                    "on_http_error",
+                    "when",
+                    "pagination",
+                    "poll",
+                    "foreach",
+                    "url",
+                    "redirects",
+                    "response_headers",
+                },
+                "step",
+            )
             step_id = step.get("id", "")
             require(
                 identifier(step_id) == step_id and step_id not in step_schemas,
                 "Step IDs must be unique snake_case identifiers.",
             )
             step.setdefault("arguments", {})
+            require(isinstance(step["arguments"], dict), "Step arguments must be an object.")
             operation = operations[step["operation"]]
             if isinstance(operation["base_url"], dict):
                 for server_variable in operation["base_url"]["variables"].values():
@@ -1334,7 +1595,19 @@ def generate(spec, name, output, workflow=None, selected=None):
                         and set(source["enum"]) <= set(server_variable["enum"]),
                         "Dynamic server inputs must declare an enum within the server's allowed values.",
                     )
+            scoped_steps = iteration_scope(step, inputs, step_schemas, referenced_schema)
             validate_step_options(step, operation, inputs, step_schemas)
+            resumable = step.get("poll", {}).get("on_limit") == "return_pending"
+            if resumable:
+                require(
+                    len(raw["steps"]) == 1 and "when" not in step and "on_http_error" not in step,
+                    "Resumable polling requires one unconditional status step without HTTP mappings.",
+                )
+                require(
+                    isinstance(raw.get("outputs"), dict)
+                    and raw["outputs"].get("pending") == {"from": f"steps.{step_id}.pending"},
+                    "Resumable polling requires a pending output bound to the step pending flag.",
+                )
             policy = step.get("on_http_error", {})
             require(isinstance(policy, dict), "on_http_error must be an object.")
             for status, rule in policy.items():
@@ -1355,26 +1628,31 @@ def generate(spec, name, output, workflow=None, selected=None):
                             isinstance(k, str)
                             and k.isidentifier()
                             and isinstance(v, str)
-                            and re.fullmatch(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*", v)
+                            and all(re.fullmatch(r"[A-Za-z0-9_@.-]+", part) for part in path_parts(v))
                             for k, v in fields.items()
                         ),
                         "Error fields must map labels to dotted paths.",
                     )
                     continue
+                require("foreach" not in step, "foreach cannot return early on an HTTP error.")
                 require(status in {"404", "410"}, "Empty-result rules support only HTTP 404 and 410.")
                 data = rule.get("return")
                 require(isinstance(data, dict) and data, "Empty-result return must be a nonempty literal object.")
                 empty_schemas.append({"type": "object", "enum": [data]})
             validation_operation = copy.deepcopy(operation)
+            if "url" in step:
+                validation_operation["parameters"] = [p for p in operation["parameters"] if p["in"] == "header"]
             if "pagination" in step:
                 for parameter in validation_operation["parameters"]:
-                    if parameter["in"] == "query" and parameter["name"] == step["pagination"]["parameter"]:
+                    if parameter["in"] == "query" and parameter["name"] == step["pagination"].get("parameter"):
                         parameter["required"] = False
-            validate_arguments(step["arguments"], validation_operation, inputs, step_schemas)
+            validate_arguments(step["arguments"], validation_operation, inputs, scoped_steps)
             result_schema = success_schema(operation)
+            if "foreach" in step:
+                result_schema = {"type": "array", "items": result_schema, "maxItems": step["foreach"]["max_items"]}
             if "pagination" in step:
                 result_schema = aggregate_schema(
-                    result_schema, step["pagination"]["items"], step["pagination"]["max_items"]
+                    result_schema, path_parts(step["pagination"]["items"]), step["pagination"]["max_items"]
                 )
             if "when" in step:
                 result_schema = {
@@ -1382,6 +1660,13 @@ def generate(spec, name, output, workflow=None, selected=None):
                     "anyOf": [result_schema, {"type": "null"}],
                 }
             step_schemas[step_id] = object_schema({"body": result_schema})
+            if "response_headers" in step:
+                header_model = object_schema({key: {"type": "string"} for key in step["response_headers"]}, [])
+                header_model.pop("required")
+                step_schemas[step_id]["properties"]["headers"] = header_model
+            if resumable:
+                step_schemas[step_id]["properties"]["pending"] = {"type": "boolean"}
+                step_schemas[step_id]["required"].append("pending")
         outputs = raw.get("outputs")
         require(isinstance(outputs, dict) and outputs, "Each action needs explicit outputs.")
         output_properties = {key: referenced_schema(binding, inputs, step_schemas) for key, binding in outputs.items()}
@@ -1396,7 +1681,8 @@ def generate(spec, name, output, workflow=None, selected=None):
             ),
         }
         actions[name_] = raw
-    source, tests, conftest = render(config, actions, operations, module)
+    config["actions"].update(custom_configs)
+    source, tests, conftest = render(config, actions, operations, module, custom_configs, records)
     compile(source, module + ".py", "exec")
     readme = (
         f"# {config['display_name']}\n\n{config['description']}\n\n"
@@ -1407,7 +1693,16 @@ def generate(spec, name, output, workflow=None, selected=None):
             if config.get("auth", {}).get("type") == "platform"
             else f"Supply `{auths[0]['field']}` in the custom credentials form.\n\n"
             if auths
+            else ""
+            if environment
             else "No authentication is required.\n\n"
+        )
+        + (
+            "Set these environment variables at runtime: "
+            + ", ".join(f"`{var}`" for var in sorted(set(environment.values())))
+            + ".\n\n"
+            if environment
+            else ""
         )
         + "## Actions\n\n"
         + "\n".join(f"- `{key}`: {value['description']}" for key, value in config["actions"].items())
@@ -1423,10 +1718,12 @@ def generate(spec, name, output, workflow=None, selected=None):
         "Use `--check` to require annotations without writing. Keep the original manifest.\n\n"
         "## Limits\n\nCalls run sequentially. A failure stops the action. Earlier calls are not undone.\n"
         "The generator adds no retries or transaction handling. "
-        "SDK HTTP behavior still applies to JSON and upload calls.\n"
-        "Pagination and polling require explicit rules and stop with an error at configured limits.\n"
-        "Files are inline base64 objects limited to 16 MiB. Binary downloads have a 30-second timeout, no redirects,\n"
-        "and no automatic retries. No streaming files, arbitrary scripting, GraphQL generation, provider SDK calls,\n"
+        "Restricted requests bypass SDK retries. Review approved URLs and credential sources before release.\n"
+        "Pagination and iteration have hard limits. Polling fails at its limit unless configured to return pending.\n"
+        "The caller must store checkpoints and schedule further status checks.\n"
+        "Files are inline base64 objects limited to 16 MiB. Binary downloads have a 30-second timeout.\n"
+        "Only explicitly allowed binary redirects are followed. No streaming files, arbitrary scripting,\n"
+        "GraphQL generation, provider SDK calls,\n"
         "direct database connections, or automatic OAuth provider registration are generated.\n"
     )
     files = {
@@ -1451,7 +1748,23 @@ def generate(spec, name, output, workflow=None, selected=None):
         f"tests/test_{module}_unit.py": tests,
         "icon.png": placeholder_icon(),
     }
-    provenance = snapshot(files, __version__)
+    if custom_configs:
+        files.update(custom_files)
+        note = (
+            "\n## Custom Python actions\n\n"
+            "Use Python only when the generator cannot meet the action requirements. "
+            "Edit the original recipe files and regenerate. Changes to output copies will be lost. "
+            "Review the Python code before loading this integration or running tests.\n\n"
+            + "".join(f"- `{name}` uses `custom_actions/{name}.py`.\n" for name in custom_configs)
+        )
+        files["README.md"] += note
+        files["AGENTS.md"] += note
+    # Keep the original bytes on disk. Track authored Python as text for edit annotations.
+    provenance = snapshot(
+        {path: data.decode("utf-8") if path in custom_files else data for path, data in files.items()}, __version__
+    )
+    if records:
+        provenance["custom_actions"] = records
     provenance["entry_point"] = module + ".py"
     files[MANIFEST] = json.dumps(provenance, indent=2) + "\n"
     output.parent.mkdir(parents=True, exist_ok=True)

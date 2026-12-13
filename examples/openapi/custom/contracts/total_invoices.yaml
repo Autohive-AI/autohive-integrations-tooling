@@ -1,0 +1,20 @@
+input_schema:
+  type: object
+  required: [invoices]
+  additionalProperties: false
+  properties:
+    invoices:
+      type: array
+      items:
+        type: object
+        required: [currency, amount]
+        properties:
+          currency: {type: string, pattern: '^[A-Z]{3}$'}
+          amount: {type: integer}
+output_schema:
+  type: object
+  required: [totals]
+  properties:
+    totals:
+      type: object
+      additionalProperties: {type: integer}

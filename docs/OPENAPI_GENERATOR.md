@@ -47,8 +47,8 @@ The [Bitly example](../examples/openapi/bitly/README.md) demonstrates three exis
 and a fourth action with two calls. It includes independent request tests that check the
 actual ID passed between the two calls.
 
-Where uploads, OAuth setup, schema composition, loops, complex pagination, or custom
-business rules form most of the integration, this MVP will leave more work for the author.
+Check the limits below first if an integration needs streaming uploads, several OAuth
+connections, recursive schemas, nested loops or custom business rules.
 Its value depends on the share of the contract that it can represent accurately. Use
 the supported-feature checks to establish that fit before committing to a full recreation.
 
@@ -280,8 +280,10 @@ error because it can mean analytics are unavailable to that account.
 | `select: {exactly_one: true, field: id}` | Require one item in the referenced array, then read its field. |
 
 Each binding has exactly one of `from`, `value`, or `object`. `select` can be used on a
-reference binding. References use dot-separated property names; a property containing
-a dot cannot be addressed. Expressions and executable Python are not supported.
+reference binding. Separate properties with dots. Escape a literal dot as `\.` and a
+literal backslash as `\\`. Use single quotes in YAML to preserve these characters.
+For example, `{from: 'steps.list.body.@odata\.count'}` reads the key `@odata.count`.
+Bindings do not evaluate expressions or Python. Use a [custom Python action](#custom-python-actions) only for requirements the workflow cannot express.
 
 Step `arguments` accepts `path`, `query`, and `header` maps. `body` accepts one binding
 for the complete JSON body. Every required API argument must have a binding.
@@ -321,7 +323,7 @@ Credential values are supplied at runtime through the platform envelope:
 
 Do not put real tokens into specs, workflows, examples, or generated source files.
 The generated `auth.fields` schema validates the inner credentials object.
-Configured operations must share the same credential mapping. A public operation can
+Operations using the platform credential form must share one mapping. A public operation can
 coexist with a protected one, but the integration-level credential form still applies.
 For platform OAuth, declare explicit metadata as shown below. The platform performs token
 exchange and refresh. This tool does not register a provider or implement an OAuth server.
@@ -330,6 +332,103 @@ The config writer keeps `auth.type` before other auth properties. The platform's
 System.Text.Json polymorphic upload reader requires this order. Alphabetical sorting
 previously caused the misleading error that the auth type was missing; regression tests
 cover both API-key and bearer config output.
+
+### Environment credentials
+
+Map OpenAPI security scheme names to environment variable names in the workflow.
+
+```yaml
+environment_credentials:
+  ClientId: EXAMPLE_CLIENT_ID
+  ClientSecret: EXAMPLE_CLIENT_SECRET
+```
+
+Here the operation declares `security: [{ClientId: [], ClientSecret: []}]` and both
+schemes are API keys in distinct headers. A single scheme can instead use a bearer
+token or a header or query API key. Prefer headers. Query values can appear in server logs.
+Every mapping must be used. Review both the variable names and destination servers before
+deploying. Give the integration access only to its own credentials.
+
+The generator reads no secrets. Generated requests read the variables at call time and
+fail before sending if a value is missing or invalid. Generated tests set dummy values.
+Configure SSM injection in the deployment environment if needed. This feature does
+not fetch SSM parameters, exchange client credentials for tokens or refresh them.
+
+Each operation uses either environment credentials or the integration's configured
+credentials. For example, a user operation can use platform OAuth and a separate bot
+operation can use an environment bearer token. The integration still has one platform
+connection. The SDK can require that connection even for the bot action.
+
+## Custom Python actions
+
+**Use a custom Python action only when the current generator cannot meet the action's
+requirements.** First try an automatic action, single-call shorthand or a workflow
+with steps. Keep all supported actions in those forms. Record the missing capability
+in the handler's module docstring. Check again when you upgrade HiveUp.
+
+The [working recipe](../examples/openapi/custom/workflow.yaml) uses a generated
+customer search. Only the invoice calculation needs Python. The workflow language
+cannot group invoices by currency and sum amounts within each group.
+
+```yaml
+actions:
+  search_customers: {operation: searchCustomers}
+  total_invoices:
+    description: Sum invoice amounts in minor units for each currency.
+    python:
+      file: handlers/total_invoices.py
+      handler: TotalInvoices
+      contract: contracts/total_invoices.yaml
+      tests: [tests/test_total_invoices.py]
+```
+
+Build the example from the repository root. Use a new output directory for each build.
+
+```bash
+hiveup generate-openapi examples/openapi/customers.openapi.yaml --name billing-demo --workflow examples/openapi/custom/workflow.yaml -o build/billing-demo
+python -m pytest build/billing-demo/tests -m unit -o asyncio_mode=auto -q
+hiveup annotate-openapi-changes build/billing-demo --check
+```
+
+| Key | Required content |
+| --- | --- |
+| `file` | A self-contained [UTF-8 Python file](../examples/openapi/custom/handlers/total_invoices.py). Use the standard library and the dependencies available in the generated integration. |
+| `handler` | One top-level class derived directly from SDK `ActionHandler`. Use a no-argument constructor and an undecorated `async def execute(self, inputs, context)`. Return `ActionResult(data=...)` or `ActionError(message=...)`. HiveUp registers the action. |
+| `contract` | A [JSON or YAML document](../examples/openapi/custom/contracts/total_invoices.yaml) with exactly `input_schema` and `output_schema`. Both are object schemas in the supported subset. The output schema describes the data inside `ActionResult`. |
+| `tests` | A list of [offline pytest files](../examples/openapi/custom/tests/test_total_invoices.py). Include success and failure cases. Mark them `pytest.mark.unit`. Use the `generated_integration` and `mock_context` fixtures. |
+
+Paths are relative to the workflow file. Use `load_document(workflow_path)` with
+the Python API. HiveUp rejects absolute paths, parent traversal and links outside
+the recipe. A Python action accepts `description`, optional `display_name` and
+`python`. It cannot be a step inside another action. Relative imports and automatic
+dependency installation are unsupported. The handler receives the integration's
+existing SDK context. It does not inherit an operation's request bindings or error policy.
+
+With `endpoint_filters`, an explicit Python action replaces the automatic action with
+the same normalized name before schema resolution. If the names differ, exclude the
+unsupported operation from automatic selection. An explicit workflow step that still
+calls the operation requires a supported schema.
+
+### Review and regeneration
+
+HiveUp checks syntax, the handler signature, the contract and the presence of at least
+two top-level `test_*` functions across the listed files. It does not import or run the
+handler or tests during generation. Static checks cannot verify test coverage or make
+Python safe. **Review all custom code before importing the integration or running tests.**
+The generated test checks registration and schemas. The authored tests must verify behavior.
+The SDK validates inputs and successful results when an action runs.
+
+Keep the workflow, handler, contract and tests in the recipe under version control.
+HiveUp copies the handler to `custom_actions/<action>.py` and tests to
+`tests/test_custom_<action>_<number>_unit.py` without reformatting them. It embeds the
+schemas in `config.json`. Deployment ZIPs include handlers and exclude tests.
+The manifest records recipe paths and hashes. Custom registrations have named sections
+in the entry point. Original Python files retain their own authorship.
+
+Edit the recipe and generate into a fresh directory. Compare the output before replacing
+the previous build. The annotation command detects edits to copied files. It does not
+copy them back to the recipe. Removing an action from the recipe removes its handler and
+tests from the next fresh build. See [design choices](OPENAPI_CUSTOM_ACTIONS_PLAN.md).
 
 ## Output and regeneration
 
@@ -410,9 +509,9 @@ support for every feature of that version.
 | Parameters | Scalar path/header/query values; scalar arrays with form/spaceDelimited/pipeDelimited; flat query objects with form/deepObject | Path and header values remain scalar. Query objects must declare scalar properties and `additionalProperties: false`. deepObject requires `explode: true`; space/pipe arrays require `explode: false`. No cookie parameters, nested query structures, or allowReserved. |
 | Request bodies | JSON, form-encoded flat objects, multipart flat objects and files, raw binary files | Exactly one content type per request. Form fields are scalars or scalar arrays. Multipart also accepts file fields. No nested form objects or custom `encoding`. |
 | Responses | JSON, no body, or declared binary media | Exact success statuses only. Each status can have its own schema. A chain can reference a field only when it exists in every possible response, unless a default is supplied. An operation cannot mix JSON and binary success responses. No response links or form responses. |
-| Authentication | One API-key or bearer mapping; explicit platform OAuth metadata | No multiple required/alternative schemes, Basic auth, AWS signing, token endpoint code, or provider registration. |
-| Servers | One HTTPS server per selected operation; static variables or input-selected enum values | No arbitrary runtime URLs. Dynamic values must be safe URL labels from the spec enum. |
-| Files | Inline `{name, contentType, content}` objects, with base64 content | 16 MiB maximum decoded file size and total encoded multipart request body. No streaming, file URLs, resumable/chunked upload protocols, or SDK 3 File objects. Downloads use a separate byte transport with a 30-second timeout, no redirects, and no retries. |
+| Authentication | One platform or custom mapping plus operation-specific environment credentials | Only environment headers can be combined. No alternative schemes, Basic auth, AWS signing, token exchange or provider registration. |
+| Servers | One HTTPS server per operation, fixed or enum server variables, restricted GET URLs | Dynamic links require approved HTTPS locations. No arbitrary hosts. |
+| Files | Inline `{name, contentType, content}` objects with base64 content and opt-in binary GET redirects | 16 MiB maximum decoded file size and total encoded multipart request body. No streaming, resumable uploads or SDK 3 File objects. Downloads have a 30-second timeout and no retries. |
 
 JSON Schema formats remain annotations. The checks are not a complete OpenAPI validator.
 Validate the provider contract separately. Check the actual provider behavior, permissions,
@@ -427,8 +526,10 @@ Pagination and polling are bounded features with explicit rules, described below
 
 The runtime sends a top-level JSON null as bytes because SDK 2.1 treats `json=None` as an
 absent body. Empty success responses may use the SDK's empty-string or null representation.
-The tool adds no retry layer. JSON and upload calls retain SDK HTTP behavior; binary
-downloads use the byte transport described above. Check idempotency before using writes.
+The tool adds no retry layer. Ordinary requests retain SDK HTTP behavior. Restricted
+requests use a separate transport to control redirects and credentials. It limits each
+response to 16 MiB and each request including redirects to 30 seconds. Check idempotency
+before using writes.
 Unmapped errors expose the status, not the provider body. Explicit error mappings can expose
 selected scalar fields. Unexpected infrastructure exceptions may propagate. These policies
 do not suppress the SDK's own logging.
@@ -445,7 +546,7 @@ actions:
 
 Inputs, argument bindings, and output schemas come from OpenAPI. The response body is
 returned under `result`. The short form also accepts `description`, `display_name`,
-`on_http_error`, `pagination`, and `poll`. It cannot mix these fields with full-form
+`on_http_error`, `pagination`, `poll`, `response_headers` and `redirects`. It cannot mix these fields with full-form
 `steps`, `input_schema`, or `outputs`. Use the full form to change action shapes.
 Explicit names still override automatically selected action names.
 
@@ -505,6 +606,122 @@ either limit before completion fails; partial data is not returned as success. P
 and polling cannot share a step. Generated tests use a terminal page sample; authors must
 add independent multi-page provider tests.
 
+### URL pagination and incremental sync
+
+If the API returns a complete next-page URL, use `mode: url`. Omit `parameter` and
+`start`. Each page must use the same HTTPS authority and path as the first request.
+The returned URL replaces the query. A page with no items can still have a next link.
+A missing, null or empty link ends pagination. Repeated links fail.
+
+```yaml
+actions:
+  initial_sync:
+    operation: listChanges
+    pagination: {mode: url, items: value, next: '@odata\.nextLink'}
+  resume_sync:
+    description: Read all changes since a saved checkpoint.
+    input_schema:
+      type: object
+      properties:
+        checkpoint: {type: string}
+      required: [checkpoint]
+    steps:
+      - id: changes
+        operation: listChanges
+        url:
+          from: inputs.checkpoint
+          allowed_prefixes: [https://api.example.com/items/delta]
+        pagination: {mode: url, items: value, next: '@odata\.nextLink'}
+    outputs:
+      changes: {from: steps.changes.body.value}
+      checkpoint: {from: 'steps.changes.body.@odata\.deltaLink'}
+```
+
+Declare both link properties as optional strings in the OpenAPI response. Give the
+terminal response a synthetic example with a delta link for generated contract tests.
+Save the initial result's `@odata.deltaLink` outside the integration. Pass it to
+`resume_sync`. Replace it with the new checkpoint only after all changes have been
+processed successfully. Treat these URLs as sensitive. Do not log them.
+
+### Header capture and approved request URLs
+
+```yaml
+steps:
+  - id: start
+    operation: startCopy
+    response_headers: [Location]
+  - id: monitor
+    operation: getCopyStatus
+    url:
+      from: steps.start.headers.Location
+      allowed_prefixes: [https://jobs.example.com/status/]
+outputs:
+  status: {from: steps.monitor.body.status}
+```
+
+Only explicitly listed string headers declared on successful responses are available.
+For a URL from a response body, provide a valid synthetic URL in the schema example.
+The generator supplies sample URLs for direct required string inputs and captured headers.
+Header lookup ignores case. Bind the configured spelling. A missing header needs a
+default or the binding fails. Cookie and authorization headers are blocked. Review
+other headers for secrets before exposing them. Shorthand actions return a `headers`
+object alongside `result`.
+
+A full step's `url` replaces path and query arguments. It requires a string reference,
+a GET operation without a request body and no query authentication. A prefix without
+a final slash matches an exact path. A final slash allows child paths. Use a specific
+HTTPS host and path on port 443. No wildcards, root prefix, user information, fragments or query
+in the configured prefix. Use only trusted hosts. Requests to a different authority
+drop all configured headers and credentials. Use a provider-issued preauthorized link
+for these requests. URL pagination, dynamic URLs, header capture, environment credentials
+and binary responses use the restricted transport.
+
+### Binary download redirects
+
+```yaml
+actions:
+  download:
+    operation: downloadFile
+    redirects:
+      allowed_prefixes: [https://files.example.com/download/]
+      max_hops: 3
+```
+
+Redirects are disabled by default for binary downloads. Enable them only on binary
+GET operations without a request body. Each redirect needs an absolute HTTPS URL
+that matches an approved prefix. Redirects discard original headers, cookies and
+query parameters. The default hop limit is 3. The maximum is 5. The final response
+must match the declared success contract. This does not increase the file size limit.
+
+## Bounded iteration
+
+Use a full workflow step to run an operation once per item in a typed array.
+
+```yaml
+steps:
+  - id: users
+    operation: listUsers
+  - id: lookup
+    operation: getUser
+    foreach: {from: steps.users.body.value, max_items: 25}
+    arguments:
+      path:
+        id: {from: steps.lookup.item.id}
+outputs:
+  profiles: {from: steps.lookup.body}
+```
+
+The array can also come from an action input. The current item is available only in
+this step's argument bindings. Calls run in order. The output is an array of response
+bodies in the same order. An empty array makes no calls. A false `when` skips the whole
+step and returns a null body. The default limit is 10 items. Valid limits are 1–100.
+An oversized array fails before the first iteration. A failed call stops the loop.
+Earlier writes remain in effect. Check for duplicate writes before retrying.
+
+Do not combine `foreach` with pagination, polling, dynamic URLs, response header
+capture or a successful early return on HTTP error. Use separate steps to collect
+pages and process the resulting array.
+
 ## Bounded polling
 
 ```yaml
@@ -527,6 +744,41 @@ state returns the final response. A failed state, timeout, or attempt limit retu
 Defaults are 10 attempts, a 1-second interval, and a 60-second total timeout. Hard maxima are
 100 attempts, a 60-second interval, and a 600-second timeout. Values must be positive.
 Generated tests use a completed sample; add independent pending/failure tests for the provider.
+
+### Continue a long-running job
+
+Start the job in a separate action. Save its ID or approved monitor URL. Use a second
+action to check its status. This avoids repeating the start request.
+
+```yaml
+actions:
+  check_export:
+    operation: getExport
+    poll:
+      status: status
+      complete: [done]
+      failed: [failed, cancelled]
+      max_attempts: 3
+      on_limit: return_pending
+```
+
+The default `on_limit: error` retains the original behavior. With `return_pending`,
+the action returns the latest valid body and `pending: true` at the attempt or total
+time limit. A completed job returns `pending: false`. A failed state, missing status,
+request timeout or deadline before the first valid response still fails. Use one
+unconditional GET step with no HTTP error mappings. Full workflows must include
+`pending: {from: steps.check.pending}` in their outputs for a step named `check`.
+The caller must schedule another check with the same inputs while the job is pending.
+
+### SDK and platform dependencies
+
+SDK 2.1 has no streaming file interface. The 16 MiB limit is a generator safeguard
+for inline data. Its fetch helper decodes non-JSON data as text, can inject a platform
+token and lacks a redirect switch. The restricted transport covers these cases.
+The SDK exposes one authentication envelope per execution. Switching between multiple
+managed OAuth connections needs platform support. Action handlers have no durable
+checkpoint store or background job scheduler. Keep these in the calling workflow or
+an external service. The generator cannot run after an action returns.
 
 ## Conditions, defaults, and small transformations
 
@@ -569,7 +821,7 @@ must use exactly one of `error` or `return`.
 ## Generation history and later edits
 
 Every emitted Python file has a comment with the OpenAPI generator version and HiveUp
-package version. The current generator component version is `0.2.0`. Named sections identify
+package version. The current generator component version is `0.4.0`. Named sections identify
 runtime helpers, operation definitions, action handlers, and test code. Original text hashes
 are saved in `.hiveup-openapi.json`; keep that file unchanged.
 
@@ -611,7 +863,9 @@ change. The component version is separate from the HiveUp package release versio
 | `generator.generate` | Select operations, create config/output schemas, and stage output files. |
 | `schemas.py` | Convert directional schemas and preserve composition constraints. |
 | `provenance.py` | Record generator versions and annotate edits against original hashes. |
-| `runtime.py` | Helpers copied into generated modules for binding resolution, encoding, schema checks, and SDK requests. |
+| `custom.py` | Check recipe files, prepare contracts and render custom action registration. |
+| `iteration.py` | Validate the iteration source, item scope, limits and incompatible options. |
+| `runtime.py` | Helpers copied into generated modules for binding resolution, encoding, schema checks, iteration, SDK requests and restricted HTTP requests. |
 
 The emitter writes explicit awaited requests for each step. It also embeds an `OPERATIONS`
 dictionary and runtime helper source. Execution does not parse the OpenAPI file or load
@@ -623,7 +877,7 @@ missing optional field or a constraint that differs between the source and targe
 Run focused checks when changing this feature:
 
 ```bash
-python -m pytest tests/test_openapi_generator.py tests/test_openapi_features.py -q -o asyncio_default_fixture_loop_scope=function
+python -m pytest tests/test_openapi_generator.py tests/test_openapi_features.py tests/test_openapi_env.py tests/test_openapi_iteration.py tests/test_openapi_urls.py tests/test_openapi_continuation.py tests/test_openapi_custom.py -q -o asyncio_default_fixture_loop_scope=function
 ruff check --config ruff.toml src/hiveup/openapi tests/test_openapi_generator.py tests/test_openapi_features.py examples/openapi
 ruff format --check --config ruff.toml src/hiveup/openapi tests/test_openapi_generator.py tests/test_openapi_features.py examples/openapi
 ```
