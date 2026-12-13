@@ -29,6 +29,12 @@ _EXACT_OPERATORS = ("==", "===")
 # specifiers next to it can only narrow the range further.
 _PIN_OPERATORS = ("~=", "==", "===")
 
+# The only form of a release candidate that counts: <release>rc<number>, for example 3.0.0rc1.
+# The platform reads this form and no other spelling, such as 3.0.0-rc1 or 3.0.0.rc1.
+_RELEASE_CANDIDATE = re.compile(r"^[0-9]+(?:\.[0-9]+)*rc[0-9]+$", re.IGNORECASE)
+
+_KNOWN_SDK_MAJOR_VERSIONS = (1, 2, 3)
+
 
 class SdkRequirementError(ValueError):
     """Raised when requirements.txt does not declare a supported SDK version range."""
@@ -118,8 +124,9 @@ def sdk_requirement_warnings(requirement: SdkRequirement) -> list[str]:
         )
 
     major = requirement.version[0]
-    if major not in (1, 2):
-        warnings.append(f"Unknown SDK major version {major} in requirements.txt — expected major version 1, 2")
+    if major not in _KNOWN_SDK_MAJOR_VERSIONS:
+        known = ", ".join(str(known_major) for known_major in _KNOWN_SDK_MAJOR_VERSIONS)
+        warnings.append(f"Unknown SDK major version {major} in requirements.txt — expected major version {known}")
     elif requirement.version < RECOMMENDED_SDK_VERSION:
         warnings.append(
             f"SDK requirement allows version {requirement.version_text}, "
@@ -188,13 +195,19 @@ def _without_requirement_options(line: str) -> str:
 
 
 def _stable_version(version_text: str) -> Version | None:
-    """Return the version when it is a stable release, so a pre-release cannot count as the minimum."""
+    """Return the version when it can count as the minimum.
+
+    A stable release counts. A release candidate counts as the release it is a candidate for,
+    because it has the code of that release: 3.0.0rc1 counts as 3.0.0. No other pre-release counts.
+    """
 
     try:
         version = Version(version_text)
     except InvalidVersion:
         return None
-    if version.is_prerelease or version.is_postrelease or version.is_devrelease or version.local:
+    if version.is_postrelease or version.is_devrelease or version.local:
+        return None
+    if version.pre is not None and not _RELEASE_CANDIDATE.match(version_text):
         return None
     return version
 

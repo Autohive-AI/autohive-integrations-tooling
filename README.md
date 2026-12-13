@@ -385,6 +385,14 @@ Packaging always requires the top-level `requirements.txt` to declare
 deployment safety check still runs with `--skip-validate`, so a release workflow
 cannot package an integration that permits an older SDK.
 
+A release candidate counts as the release it is a candidate for, so
+`autohive-integrations-sdk~=3.0.0rc1` is accepted and counts as `3.0.0`. Only
+the form `<release>rc<number>` counts. Other pre-releases (`3.0.0.dev0`,
+`3.0.0a1`, `3.0.0b1`) and other spellings (`3.0.0-rc1`, `3.0.0.rc1`) are still
+refused. With `~=3.0.0rc1`, pip installs any later version in `3.0.x` when one
+is available, pre-releases included; `==3.0.0rc1` stays on that one version.
+Move the pin to `~=3.0.0` after the final release.
+
 Dependency wheels target **CPython 3.13, x86-64, and Amazon Linux 2023 / glibc
 2.34**, the Lambda Python 3.13 runtime. Pip receives every compatible PEP 600
 platform tag from `manylinux_2_34_x86_64` down to `manylinux_2_5_x86_64`, plus
