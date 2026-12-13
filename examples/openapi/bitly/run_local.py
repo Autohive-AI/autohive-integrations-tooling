@@ -5,6 +5,7 @@ import asyncio
 import importlib.util
 import json
 from pathlib import Path
+from secrets import token_urlsafe
 from unittest.mock import AsyncMock, MagicMock
 
 from autohive_integrations_sdk import FetchResponse, ResultType
@@ -16,7 +17,7 @@ async def run(directory):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     context = MagicMock()
-    context.auth = {"auth_type": "Custom", "credentials": {"access_token": "offline-example"}}
+    context.auth = {"auth_type": "Custom", "credentials": {"access_token": token_urlsafe()}}
     context.fetch = AsyncMock(
         side_effect=[
             FetchResponse(status=200, headers={}, data={"id": "bit.ly/example", "long_url": "https://example.com/"}),
