@@ -1,0 +1,9 @@
+actions:
+  search_customers: {operation: searchCustomers}
+  total_invoices:
+    description: Sum invoice amounts in minor units for each currency.
+    python:
+      file: handlers/total_invoices.py
+      handler: TotalInvoices
+      contract: contracts/total_invoices.yaml
+      tests: [tests/test_total_invoices.py]

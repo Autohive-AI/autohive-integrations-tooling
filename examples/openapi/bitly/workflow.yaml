@@ -1,0 +1,144 @@
+display_name: Bitly Generated MVP
+description: Local Bitly MVP generated from the official OpenAPI spec. Three single-call actions and one chained action.
+version: 1.0.2
+actions:
+  get_user:
+    description: Get the authenticated Bitly user.
+    input_schema:
+      type: object
+      properties: {}
+      additionalProperties: false
+    steps:
+      - id: user
+        operation: getUser
+    outputs:
+      user:
+        from: steps.user.body
+      result:
+        value: true
+  expand_bitlink:
+    description: Get the destination URL for a Bitlink in domain/hash form.
+    input_schema:
+      type: object
+      properties:
+        bitlink:
+          type: string
+          pattern: '^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?/(?!\.{1,2}$)[A-Za-z0-9._~-]+$(?!\n)'
+          example: bit.ly/example
+      required: [bitlink]
+      additionalProperties: false
+    steps:
+      - id: expand
+        operation: expandBitlink
+        on_http_error:
+          '404':
+            return:
+              result: true
+              found: false
+              long_url: null
+              message: No matching Bitlink was found.
+        arguments:
+          body:
+            object:
+              bitlink_id:
+                from: inputs.bitlink
+    outputs:
+      found:
+        value: true
+      long_url:
+        from: steps.expand.body.long_url
+      result:
+        value: true
+  get_clicks_summary:
+    description: Get total clicks for a Bitlink over the selected time period.
+    input_schema:
+      type: object
+      properties:
+        bitlink:
+          type: string
+          pattern: '^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?/(?!\.{1,2}$)[A-Za-z0-9._~-]+$(?!\n)'
+          example: bit.ly/example
+        unit:
+          type: string
+          enum: [minute, hour, day, week, month]
+          example: day
+        units:
+          type: integer
+          description: Number of time units. Use -1 for all available units.
+          example: -1
+      required: [bitlink, unit, units]
+      additionalProperties: false
+    steps:
+      - id: clicks
+        operation: getClicksSummaryForBitlink
+        arguments:
+          path:
+            bitlink:
+              from: inputs.bitlink
+          query:
+            unit:
+              from: inputs.unit
+            units:
+              from: inputs.units
+    outputs:
+      total_clicks:
+        from: steps.clicks.body.total_clicks
+      unit:
+        from: steps.clicks.body.unit
+      units:
+        from: steps.clicks.body.units
+      result:
+        value: true
+  expand_and_get_clicks:
+    description: Expand a Bitlink, then get click totals using the ID from the expansion response.
+    input_schema:
+      type: object
+      properties:
+        bitlink:
+          type: string
+          pattern: '^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?/(?!\.{1,2}$)[A-Za-z0-9._~-]+$(?!\n)'
+          example: bit.ly/example
+        unit:
+          type: string
+          enum: [minute, hour, day, week, month]
+          example: day
+        units:
+          type: integer
+          example: -1
+      required: [bitlink, unit, units]
+      additionalProperties: false
+    steps:
+      - id: expand
+        operation: expandBitlink
+        on_http_error:
+          '404':
+            return:
+              result: true
+              found: false
+              long_url: null
+              message: No matching Bitlink was found.
+        arguments:
+          body:
+            object:
+              bitlink_id:
+                from: inputs.bitlink
+      - id: clicks
+        operation: getClicksSummaryForBitlink
+        arguments:
+          path:
+            bitlink:
+              from: steps.expand.body.id
+          query:
+            unit:
+              from: inputs.unit
+            units:
+              from: inputs.units
+    outputs:
+      found:
+        value: true
+      long_url:
+        from: steps.expand.body.long_url
+      total_clicks:
+        from: steps.clicks.body.total_clicks
+      result:
+        value: true

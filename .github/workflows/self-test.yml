@@ -9,6 +9,7 @@ on:
       - 'requirements-dev.txt'
       - 'scripts/**'
       - 'src/hiveup/**'
+      - 'examples/openapi/**'
       - 'tests/**'
       - '.github/workflows/self-test.yml'
 
@@ -20,6 +21,7 @@ on:
       - 'requirements-dev.txt'
       - 'scripts/**'
       - 'src/hiveup/**'
+      - 'examples/openapi/**'
       - 'tests/**'
       - '.github/workflows/self-test.yml'
 
@@ -36,8 +38,8 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: Install dev tools
-        run: pip install -r requirements-dev.txt -q
+      - name: Install HiveUp and dev tools
+        run: pip install -r requirements-dev.txt -e . -q
 
       - name: Check HiveUp source formatting
         run: ruff format --check src
@@ -366,6 +368,11 @@ jobs:
           cd "$WORK_DIR"
           [ "$("$ENV_DIR/bin/hiveup" --version)" = 'hiveup 2.5.5' ]
           "$ENV_DIR/bin/hiveup" --help
+          # The generator must find its embedded runtime when installed from a wheel.
+          "$ENV_DIR/bin/hiveup" generate-openapi "$GITHUB_WORKSPACE/examples/openapi/customers.openapi.yaml" \
+            --name wheel-generated --output wheel-generated \
+            --workflow "$GITHUB_WORKSPACE/examples/openapi/invoice.workflow.yaml"
+          "$ENV_DIR/bin/python" -m pytest wheel-generated/tests -m unit -o asyncio_mode=auto -q
           if "$ENV_DIR/bin/hiveup" run >run-output.txt 2>&1; then
             echo 'The deferred hiveup run command was unexpectedly installed'
             exit 1

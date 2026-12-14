@@ -83,6 +83,14 @@ def changed_integrations(root: Path, base_ref: str) -> list[Path]:
         if is_ignored_top_level_dir(Path(top_dir)):
             continue
         candidate = root / top_dir
+        # HiveUp's recipes are build inputs. Keep checking real integrations
+        # named "examples", including new ones with only a Python entry point.
+        if (
+            path.parts[:2] == ("examples", "openapi")
+            and (root / "src/hiveup/openapi/generator.py").is_file()
+            and not is_candidate_integration_dir(candidate)
+        ):
+            continue
         if candidate.is_dir():
             changed.add(candidate.resolve())
     return sorted(changed)

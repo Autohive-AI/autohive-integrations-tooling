@@ -17,6 +17,20 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for full setup instructions and project c
 
 ## Development Workflow
 
+### Generate from an OpenAPI spec
+
+Use `hiveup generate-openapi` to create an SDK 2.1 integration before validation:
+
+```bash
+hiveup generate-openapi examples/openapi/customers.openapi.yaml --name example-invoices --output build/example-invoices --workflow examples/openapi/invoice.workflow.yaml
+hiveup check structure build/example-invoices
+hiveup test build/example-invoices
+```
+
+The [generator guide](docs/OPENAPI_GENERATOR.md) documents the inputs, chained calls,
+regeneration process, and limits. The [Bitly recipe](examples/openapi/bitly) supplies a real API
+snapshot, independent request tests, and an offline local demonstration.
+
 When building an integration, run the checks in this order. This matches what CI does on your PR.
 
 ### 1. Validate structure and config
@@ -207,6 +221,7 @@ Other repositories can use the same action — see [Usage as GitHub Action](READ
 | [CONTRIBUTING.md](CONTRIBUTING.md) | **Start here.** Setup, project conventions, folder structure, commit format, PR process. |
 | [INTEGRATION_CHECKLIST.md](INTEGRATION_CHECKLIST.md) | Detailed checklist to review before submitting a PR. Covers every required file, config field, and common mistake. |
 | [LOCAL_DEVELOPMENT.md](LOCAL_DEVELOPMENT.md) | This file. How to use the validation tools locally during development. |
+| [OPENAPI_GENERATOR.md](docs/OPENAPI_GENERATOR.md) | Generate integrations and chained actions from OpenAPI; includes a maintainer guide and failure limits. |
 | [README.md](README.md) | Repository overview, CI pipeline diagram, file listing, integrations table. |
 
 ### Script reference (in `scripts/docs/`)

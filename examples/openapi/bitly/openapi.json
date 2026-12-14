@@ -1,0 +1,593 @@
+{
+  "components": {
+    "parameters": {
+      "Bitlink": {
+        "description": "A Bitlink made of the domain and hash",
+        "example": "bit.ly/12a4b6c",
+        "in": "path",
+        "name": "bitlink",
+        "required": true,
+        "schema": {
+          "allOf": [
+            {
+              "pattern": "^(?!-|[^/]*(?:\\.-|-\\.|-/))(?:[A-Za-z0-9-]{1,63}\\.)+[A-Za-z0-9-]{1,63}/",
+              "type": "string"
+            },
+            {
+              "pattern": "^[^/]+/(?!\\.{1,2}$)[A-Za-z0-9._~-]+$(?!\\n)",
+              "type": "string"
+            }
+          ],
+          "type": "string"
+        }
+      },
+      "TimeUnit": {
+        "description": "A unit of time",
+        "example": "month",
+        "in": "query",
+        "name": "unit",
+        "required": true,
+        "schema": {
+          "$ref": "#/components/schemas/TimeUnit"
+        }
+      },
+      "UnitAmount": {
+        "description": "An integer representing the time units to query data for. pass -1 to return all units of time",
+        "example": 1,
+        "in": "query",
+        "name": "units",
+        "required": true,
+        "schema": {
+          "default": -1,
+          "type": "integer"
+        }
+      },
+      "UnitReferenceTimeStamp": {
+        "description": "An ISO-8601 timestamp, indicating the most recent time for which to pull metrics. Will default to current time. Timestamp values should be url encoded (i.e. replace '+' with '%2B' and ':' with '%3A'; 2022-02-02T15:53:02+0000 becomes 2022-02-02T15%3A53%3A02%2B0000)",
+        "example": "2006-01-02T15:04:05-0700",
+        "in": "query",
+        "name": "unit_reference",
+        "required": false,
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "schemas": {
+      "BadRequest": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Error"
+          }
+        ],
+        "description": "BAD_REQUEST"
+      },
+      "ClicksSummary": {
+        "properties": {
+          "total_clicks": {
+            "type": "integer"
+          },
+          "unit": {
+            "enum": [
+              "minute",
+              "hour",
+              "day",
+              "week",
+              "month"
+            ],
+            "type": "string"
+          },
+          "unit_reference": {
+            "type": "string"
+          },
+          "units": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "Email": {
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "is_primary": {
+            "type": "boolean"
+          },
+          "is_verified": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "Error": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/FieldError"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": "string"
+          },
+          "resource": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ExpandBitlink": {
+        "example": {
+          "bitlink_id": "bit.ly/12a4b6c"
+        },
+        "properties": {
+          "bitlink_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ExpandedBitlink": {
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "link": {
+            "type": "string"
+          },
+          "long_url": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "long_urls": {
+            "description": "The list of destination URLs for this bitlink, including the default long URL and any dynamically routed destination URLs.\n",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "FieldError": {
+        "properties": {
+          "error_code": {
+            "type": "string"
+          },
+          "field": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Forbidden": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Error"
+          }
+        ],
+        "description": "FORBIDDEN"
+      },
+      "Gone": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Error"
+          }
+        ],
+        "description": "GONE"
+      },
+      "InternalError": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Error"
+          }
+        ],
+        "description": "INTERNAL_ERROR"
+      },
+      "MonthlyLimitExceeded": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SimplifiedError"
+          }
+        ],
+        "description": "MONTHLY_LIMIT_EXCEEDED",
+        "example": {
+          "message": "API_USAGE_LIMIT_EXCEEDED"
+        }
+      },
+      "NotFound": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Error"
+          }
+        ],
+        "description": "NOT_FOUND"
+      },
+      "SimplifiedError": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "resource": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TemporarilyUnavailable": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Error"
+          }
+        ],
+        "description": "TEMPORARILY_UNAVAILABLE"
+      },
+      "TimeUnit": {
+        "default": "day",
+        "description": "the unit of time queried for (minute, hour, day, week, month)",
+        "enum": [
+          "minute",
+          "hour",
+          "day",
+          "week",
+          "month"
+        ],
+        "type": "string"
+      },
+      "UnprocessableEntity": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Error"
+          }
+        ],
+        "description": "UNPROCESSABLE_ENTITY"
+      },
+      "User": {
+        "properties": {
+          "created": {
+            "type": "string"
+          },
+          "default_group_guid": {
+            "type": "string"
+          },
+          "emails": {
+            "items": {
+              "$ref": "#/components/schemas/Email"
+            },
+            "type": "array"
+          },
+          "is_2fa_enabled": {
+            "type": "boolean"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "is_sso_user": {
+            "type": "boolean"
+          },
+          "login": {
+            "type": "string"
+          },
+          "modified": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "login",
+          "is_active",
+          "created",
+          "modified",
+          "is_2fa_enabled",
+          "name",
+          "emails",
+          "is_sso_user"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "contact": {
+      "url": "https://bitly.is/API-support"
+    },
+    "license": {
+      "name": "Apache 2.0",
+      "url": "http://www.apache.org/licenses/LICENSE-2.0.html"
+    },
+    "termsOfService": "https://bitly.com/pages/terms-of-service",
+    "title": "Bitly API",
+    "version": "4.0.0",
+    "x-logo": {
+      "url": "/v4/header-logo.png"
+    }
+  },
+  "openapi": "3.0.0",
+  "paths": {
+    "/bitlinks/{bitlink}/clicks/summary": {
+      "get": {
+        "description": "Returns the click counts for the specified link rolled up into a single field.",
+        "operationId": "getClicksSummaryForBitlink",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Bitlink"
+          },
+          {
+            "$ref": "#/components/parameters/TimeUnit"
+          },
+          {
+            "$ref": "#/components/parameters/UnitAmount"
+          },
+          {
+            "$ref": "#/components/parameters/UnitReferenceTimeStamp"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "total_clicks": 12,
+                  "unit": "day",
+                  "units": -1
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ClicksSummary"
+                }
+              }
+            },
+            "description": "SUCCESS"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Forbidden"
+                }
+              }
+            },
+            "description": "FORBIDDEN"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFound"
+                }
+              }
+            },
+            "description": "NOT_FOUND"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonthlyLimitExceeded"
+                }
+              }
+            },
+            "description": "MONTHLY_LIMIT_EXCEEDED"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalError"
+                }
+              }
+            },
+            "description": "INTERNAL_ERROR"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemporarilyUnavailable"
+                }
+              }
+            },
+            "description": "TEMPORARILY_UNAVAILABLE"
+          }
+        },
+        "summary": "Get a Clicks Summary for a Bitlink",
+        "tags": [
+          "Bitlinks"
+        ]
+      }
+    },
+    "/expand": {
+      "post": {
+        "description": "Returns the short link and long URL for the specified link.",
+        "operationId": "expandBitlink",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExpandBitlink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": "bit.ly/example",
+                  "long_url": "https://example.com/"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ExpandedBitlink"
+                }
+              }
+            },
+            "description": "SUCCESS"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequest"
+                }
+              }
+            },
+            "description": "BAD_REQUEST"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFound"
+                }
+              }
+            },
+            "description": "NOT_FOUND"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Gone"
+                }
+              }
+            },
+            "description": "GONE"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableEntity"
+                }
+              }
+            },
+            "description": "UNPROCESSABLE_ENTITY"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalError"
+                }
+              }
+            },
+            "description": "INTERNAL_ERROR"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemporarilyUnavailable"
+                }
+              }
+            },
+            "description": "TEMPORARILY_UNAVAILABLE"
+          }
+        },
+        "summary": "Expand a Bitlink",
+        "tags": [
+          "Bitlinks"
+        ]
+      }
+    },
+    "/user": {
+      "get": {
+        "description": "Returns information for the current authenticated user.",
+        "operationId": "getUser",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            },
+            "description": "SUCCESS"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Forbidden"
+                }
+              }
+            },
+            "description": "FORBIDDEN"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFound"
+                }
+              }
+            },
+            "description": "NOT_FOUND"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalError"
+                }
+              }
+            },
+            "description": "INTERNAL_ERROR"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemporarilyUnavailable"
+                }
+              }
+            },
+            "description": "TEMPORARILY_UNAVAILABLE"
+          }
+        },
+        "summary": "Retrieve a User",
+        "tags": [
+          "User"
+        ]
+      }
+    }
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "servers": [
+    {
+      "url": "https://api-ssl.bitly.com/v4"
+    }
+  ],
+  "x-autohive-source": {
+    "changes": "Selected three operations. Added examples and checks for Bitlink paths and nonblank destinations.",
+    "sha256": "6b5d027c435ae0f09b8535481c7bc246d308e6edb48b4b5366d81bfef9bcca8e",
+    "url": "https://dev.bitly.com/v4/v4.json"
+  }
+}

@@ -273,6 +273,22 @@ def test_discovery_entry_points_share_ignored_directories_and_candidate_rules(
     assert get_integration_dirs([]) == [Path("configured")]
 
 
+def test_changed_discovery_skips_only_tooling_recipes(tmp_path: Path, monkeypatch) -> None:
+    examples = tmp_path / "examples"
+    (examples / "openapi").mkdir(parents=True)
+    diff = subprocess.CompletedProcess([], 0, stdout="examples/openapi/bitly/build.py\n")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: diff)
+    assert changed_integrations(tmp_path, "main") == [examples.resolve()]
+
+    generator = tmp_path / "src/hiveup/openapi/generator.py"
+    generator.parent.mkdir(parents=True)
+    generator.touch()
+    assert changed_integrations(tmp_path, "main") == []
+
+    (examples / "main.py").touch()
+    assert changed_integrations(tmp_path, "main") == [examples.resolve()]
+
+
 def test_changed_discovery_includes_new_top_level_dir_without_config(tmp_path: Path) -> None:
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
