@@ -12,7 +12,7 @@ from autohive_integrations_sdk import HTTPError, ResultType
 from jsonschema import Draft7Validator
 
 from hiveup.openapi import GenerationError, generate
-from hiveup.openapi.generator import load_document
+from hiveup.openapi.generator import load_document, sample
 from hiveup.openapi.provenance import GENERATOR_VERSION, annotate_changes
 from hiveup.openapi.schemas import FILE_LIMIT, schema
 from test_openapi_generator import context, load_generated, response
@@ -613,3 +613,87 @@ async def test_nested_optional_pagination_metadata(tmp_path):
     assert result.result.data == {"result": {"items": ["a", "b"]}}
     assert ctx.fetch.await_args.kwargs["params"] == {"cursor": "more"}
     subprocess.run([sys.executable, "-m", "pytest", "tests", "-q", "-o", "asyncio_mode=auto"], cwd=out, check=True)
+
+
+@pytest.mark.parametrize("keyword", ["enum", "const"])
+def test_hidden_fields_removed_from_object_choices(tmp_path, keyword):
+    model = object_schema({"id": {"type": "string"}, "secret": {"type": "string", "writeOnly": True}})
+    choice = {"id": "i", "secret": "hidden-sample"}
+    model[keyword] = [choice, dict(choice, secret="hidden-sample-2")] if keyword == "enum" else choice
+    assert schema(model, "response")["enum"] == [{"id": "i"}]
+    out = tmp_path / "generated"
+    generate(api(model), "choice-test", out)
+    for path in out.rglob("*"):
+        if path.suffix in {".py", ".json"}:
+            assert "hidden-sample" not in path.read_text("utf8")
+
+
+def test_const_checks_json_type():
+    with pytest.raises(GenerationError, match="const conflicts"):
+        schema({"type": "boolean", "enum": [1], "const": True})
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ({"type": "integer", "minimum": 3, "maximum": 9, "multipleOf": 5}, 5),
+        ({"type": "integer", "minimum": 4, "maximum": 7, "multipleOf": 1.5}, 6),
+        ({"type": "number", "minimum": 0.2, "maximum": 0.4, "multipleOf": 0.25}, 0.25),
+        ({"type": "array", "maxItems": 0, "items": {"type": "integer"}}, []),
+    ],
+)
+def test_constrained_samples(model, expected):
+    assert sample(schema(model)) == expected
+
+
+def test_invalid_pagination_parameter(tmp_path):
+    spec, workflow = paged_api()
+    workflow["actions"]["list_all"]["pagination"]["parameter"] = ["cursor"]
+    with pytest.raises(GenerationError, match="Pagination parameter"):
+        generate(spec, "paging-test", tmp_path / "generated", workflow)
+
+
+@pytest.mark.asyncio
+async def test_indexed_pagination(tmp_path):
+    spec, workflow = paged_api()
+    media = spec["paths"]["/items"]["get"]["responses"]["200"]["content"]["application/json"]
+    group = media["schema"]
+    group["properties"]["items"]["maxItems"] = 1
+    media["schema"] = object_schema({"groups": {"type": "array", "items": group}})
+    workflow["actions"]["list_all"]["pagination"].update(items="groups.0.items", next="groups.0.next")
+    out = tmp_path / "generated"
+    generate(spec, "paging-test", out, workflow)
+    _, integration = load_generated(out)
+    ctx = context(
+        response({"groups": [{"items": ["a"], "next": "c"}]}), response({"groups": [{"items": ["b"], "next": None}]})
+    )
+    result = await integration.execute_action("list_all", {}, ctx)
+    assert result.result.data == {"result": {"groups": [{"items": ["a", "b"], "next": None}]}}
+    assert ctx.fetch.await_count == 2
+    subprocess.run([sys.executable, "-m", "pytest", "tests", "-q", "-o", "asyncio_mode=auto"], cwd=out, check=True)
+
+
+@pytest.mark.asyncio
+async def test_optional_body_escaped_input(tmp_path):
+    spec = api(body={"type": "string"})
+    spec["paths"]["/items"]["get"]["requestBody"]["required"] = False
+    action = {
+        "description": "Send text.",
+        "input_schema": object_schema({"payload.text": {"type": "string"}}, []),
+        "steps": [
+            {
+                "id": "call",
+                "operation": "getThing",
+                "arguments": {"body": {"from": r"inputs.payload\.text", "optional": True}},
+            }
+        ],
+        "outputs": {"value": {"from": "steps.call.body"}},
+    }
+    out = tmp_path / "generated"
+    generate(spec, "body-test", out, {"actions": {"send": action}})
+    _, integration = load_generated(out)
+    ctx = context(response("ok"), response("ok"))
+    assert (await integration.execute_action("send", {}, ctx)).type == ResultType.ACTION
+    assert "json" not in ctx.fetch.call_args.kwargs and "data" not in ctx.fetch.call_args.kwargs
+    assert (await integration.execute_action("send", {"payload.text": "ok"}, ctx)).type == ResultType.ACTION
+    assert ctx.fetch.call_args.kwargs["json"] == "ok"

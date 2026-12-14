@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import zlib
+from fractions import Fraction
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -650,7 +651,7 @@ def validate_arguments(bindings, operation, inputs, steps):
                     values["optional"] is True
                     and not operation["body"]["required"]
                     and values.get("from", "").startswith("inputs.")
-                    and values["from"].count(".") == 1,
+                    and len(path_parts(values["from"])) == 2,
                     "optional body needs a direct optional input and an optional API body.",
                 )
             continue
@@ -765,6 +766,17 @@ def numeric_sample(model, kind):
         candidates.extend([math.floor(upper), math.ceil(upper) - 1])
     if kind == "number" and lower != -math.inf and upper != math.inf:
         candidates.extend([lower, upper, lower / 2 + upper / 2])
+    if "multipleOf" in model:
+        step = model["multipleOf"]
+        if kind == "integer":
+            step = Fraction(str(step)).numerator
+        candidates.extend([step, -step])
+        if lower != -math.inf:
+            start = math.ceil(lower / step)
+            candidates.extend([start * step, (start + 1) * step])
+        if upper != math.inf:
+            end = math.floor(upper / step)
+            candidates.extend([end * step, (end - 1) * step])
     validator = Draft7Validator(model)
     for candidate in candidates:
         if validator.is_valid(candidate):
@@ -804,7 +816,8 @@ def sample(value):
                 if name in value.get("required", [])
             }
         elif kind == "array":
-            result = [sample(value["items"]) for _ in range(max(1, value.get("minItems", 0)))]
+            count = 0 if value.get("maxItems") == 0 else max(1, value.get("minItems", 0))
+            result = [sample(value["items"]) for _ in range(count)]
         elif kind == "string":
             result = "example" + "x" * max(0, value.get("minLength", 0) - 7)
             result = result[: value.get("maxLength", len(result))]
@@ -824,14 +837,12 @@ def literal(value):
 
 def set_sample_field(body, path, value):
     """Build missing optional containers only for fields needed by a sample."""
-    parts = path_parts(path)
-    parent = body
-    for part in parts[:-1]:
-        require(isinstance(parent, dict), f"Supply an object example for {path}.")
-        parent = parent.setdefault(part, {})
-    require(isinstance(parent, dict), f"Supply an object example for {path}.")
-    parent[parts[-1]] = value
-    return parent, parts[-1]
+    try:
+        parent, key = runtime_support.field_parent(body, path, create=True)
+    except WorkflowError:
+        raise GenerationError(f"Supply an example containing the parent of {path}.") from None
+    parent[key] = value
+    return parent, key
 
 
 def output_references(bindings):
@@ -1562,6 +1573,7 @@ def generate(spec, name, output, workflow=None, selected=None):
                 normalized["outputs"]["pending"] = {"from": "steps.call.pending"}
             if "pagination" in action:
                 parameter = action["pagination"].get("parameter") if isinstance(action["pagination"], dict) else None
+                require(parameter is None or isinstance(parameter, str), "Pagination parameter must be a string.")
                 normalized["steps"][0]["arguments"].get("query", {}).pop(parameter, None)
                 normalized["input_schema"]["properties"].pop(parameter, None)
                 normalized["input_schema"]["required"] = [

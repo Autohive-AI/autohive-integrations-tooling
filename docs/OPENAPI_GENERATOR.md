@@ -514,7 +514,7 @@ support for every feature of that version.
 | --- | --- | --- |
 | References | Local nonrecursive pointers and relative JSON/YAML file references | Referenced files must remain under the initial spec directory, including after symlink resolution. No remote downloads, recursion, `$ref` siblings, anchors, or dynamic references. Python callers must use `load_document` for file-relative references. |
 | Schemas | Typed objects, arrays, scalars, null, type unions, `allOf`, `oneOf`, `anyOf`, `const`, bounds, enums, normal constraints | No boolean schemas, `not`, conditionals, `unevaluatedProperties`, `dependentSchemas`, `prefixItems`, or custom dialects. Unsupported keywords fail. Composite schemas retain their validation rules; sample generation may require an example. |
-| Field direction | Generated requests omit `readOnly` properties. Responses omit `writeOnly` properties before later steps and outputs. | Filtering includes nested objects and arrays. For composed schemas, a field marked hidden in any branch is excluded. Explicit workflow inputs and custom Python handlers remain the author's responsibility. |
+| Field direction | Generated requests omit `readOnly` properties. Responses omit `writeOnly` properties before later steps and outputs. | Filtering includes nested objects, arrays, examples, defaults, and values in `enum` and `const`. For composed schemas, a field marked hidden in any branch is excluded. Explicit workflow inputs and custom Python handlers remain the author's responsibility. |
 | Methods | GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS | No TRACE, callbacks, or deprecated selected operations. |
 | Parameters | Scalar path/header/query values; scalar arrays with form/spaceDelimited/pipeDelimited; flat query objects with form/deepObject | Path and header values remain scalar. Query objects must declare scalar properties and `additionalProperties: false`. deepObject requires `explode: true`; space/pipe arrays require `explode: false`. No cookie parameters, nested query structures, or allowReserved. |
 | Request bodies | JSON, form-encoded flat objects, multipart flat objects and files, raw binary files | Exactly one content type per request. Form fields are scalars or scalar arrays. Multipart also accepts file fields. No nested form objects or custom `encoding`. |
@@ -850,7 +850,7 @@ earlier pages contained no items. The action never reports partial data as compl
 ## Generation history and later edits
 
 Every emitted Python file has a comment with the OpenAPI generator version and HiveUp
-package version. The current generator component version is `0.4.2`. Named sections identify
+package version. The current generator component version is `0.4.3`. Named sections identify
 runtime helpers, operation definitions, action handlers, and test code. Original text hashes
 are saved in `.hiveup-openapi.json`; keep that file unchanged.
 

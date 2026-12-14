@@ -92,7 +92,11 @@ def schema(value, direction=None):
             result.setdefault("example", examples[0])
     if "const" in result:
         const = result.pop("const")
-        require("enum" not in result or const in result["enum"], "Schema const conflicts with enum.")
+        if "enum" in result:
+            require(
+                isinstance(result["enum"], list) and Draft7Validator({"enum": result["enum"]}).is_valid(const),
+                "Schema const conflicts with enum.",
+            )
         result["enum"] = [const]
     branches = []
     for composition in ("allOf", "oneOf", "anyOf"):
@@ -165,6 +169,14 @@ def schema(value, direction=None):
     for key in ("example", "default"):
         if key in result and direction:
             result[key] = project_fields(result[key], result)
+    if direction and isinstance(result.get("enum"), list) and {"object", "array"}.intersection(kinds):
+        # Distinct alternatives may differ only in fields hidden in this direction.
+        projected = []
+        for item in result["enum"]:
+            visible = project_fields(item, result)
+            if not Draft7Validator({"enum": projected}).is_valid(visible):
+                projected.append(visible)
+        result["enum"] = projected
     if nullable and "null" not in kinds:
         result["type"] = [*kinds, "null"]
         if branches:
@@ -252,6 +264,8 @@ def aggregate_schema(value, path, limit):
         child = current.get("properties", {}).get(parts[0])
         if child is not None:
             visit(child, parts[1:])
+        if parts[0].isdigit() and "items" in current:
+            visit(current["items"], parts[1:])
         for composition in ("allOf", "oneOf", "anyOf"):
             for branch in current.get(composition, []):
                 visit(branch, parts)

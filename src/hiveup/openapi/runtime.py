@@ -122,11 +122,31 @@ def field(value, path, default=None):
         return default
 
 
-def set_field(value, path, data):
+def field_parent(value, path, *, create=False):
+    """Locate a writable field with the same array indexing rules as field()."""
     parts = path_parts(path)
-    for part in parts[:-1]:
-        value = value[part]
-    value[parts[-1]] = data
+    try:
+        for part in parts[:-1]:
+            if isinstance(value, list):
+                value = value[int(part)]
+            elif create and isinstance(value, dict):
+                value = value.setdefault(part, {})
+            else:
+                value = value[part]
+        if isinstance(value, dict):
+            return value, parts[-1]
+        if isinstance(value, list):
+            index = int(parts[-1])
+            if 0 <= index < len(value):
+                return value, index
+    except (KeyError, IndexError, TypeError, ValueError):
+        pass
+    raise WorkflowError("The response field path is unavailable.")
+
+
+def set_field(value, path, data):
+    parent, key = field_parent(value, path)
+    parent[key] = data
 
 
 def condition_matches(condition, inputs, steps):
