@@ -29,10 +29,6 @@ _EXACT_OPERATORS = ("==", "===")
 # specifiers next to it can only narrow the range further.
 _PIN_OPERATORS = ("~=", "==", "===")
 
-# The only form of a release candidate that counts: <release>rc<number>, for example 3.0.0rc1.
-# The platform reads this form and no other spelling, such as 3.0.0-rc1 or 3.0.0.rc1.
-_RELEASE_CANDIDATE = re.compile(r"^[0-9]+(?:\.[0-9]+)*rc[0-9]+$", re.IGNORECASE)
-
 _KNOWN_SDK_MAJOR_VERSIONS = (1, 2, 3)
 
 
@@ -195,19 +191,19 @@ def _without_requirement_options(line: str) -> str:
 
 
 def _stable_version(version_text: str) -> Version | None:
-    """Return the version when it can count as the minimum.
+    """Return the version when a requirement can use it as the minimum SDK version.
 
-    A stable release counts. A release candidate counts as the release it is a candidate for,
-    because it has the code of that release: 3.0.0rc1 counts as 3.0.0. No other pre-release counts.
+    A stable release is accepted. A pre-release (dev, alpha, beta or release candidate) is accepted
+    too, and is read as the release that it comes before: 3.0.0rc1 and 3.0.0.dev0 are read as 3.0.0.
+    Pip installs a pre-release only when the requirement names one, and each one on the package
+    index was published by the SDK's maintainers. A post-release or a local version is refused.
     """
 
     try:
         version = Version(version_text)
     except InvalidVersion:
         return None
-    if version.is_postrelease or version.is_devrelease or version.local:
-        return None
-    if version.pre is not None and not _RELEASE_CANDIDATE.match(version_text):
+    if version.is_postrelease or version.local:
         return None
     return version
 

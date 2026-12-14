@@ -223,7 +223,7 @@ Allowed patterns:
 | Check | Severity | Description |
 |-------|----------|-------------|
 | `autohive-integrations-sdk` present | Error | SDK dependency is mandatory |
-| Stable SDK lower bound of at least 1.0.2 | Error | Hard deployment minimum, also enforced during packaging with `--skip-validate`. A release candidate in the form `<release>rc<number>`, such as `3.0.0rc1`, counts as its release; other pre-releases do not count |
+| Stable SDK lower bound of at least 1.0.2 | Error | Hard deployment minimum, also enforced during packaging with `--skip-validate`. A pin to a pre-release (dev, alpha, beta or release candidate), such as `~=3.0.0rc1`, is accepted and read as that release (`3.0.0`). A pin to a post-release or a local version is refused |
 | SDK lower bound below 2.1.0 | Warning | Recommend `autohive-integrations-sdk~=2.1.0` or later, including for SDK 1.x and 2.0.x requirements |
 | SDK pinned with `~=` or `==` | Error | A requirement with only `>=` or `>` can install a later major version |
 | Exact SDK pin (`==` or `===`) | Warning | Use `~=` so patch releases are installed |

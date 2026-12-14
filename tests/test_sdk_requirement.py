@@ -42,9 +42,12 @@ def test_read_sdk_requirement_accepts_supported_lower_bounds(tmp_path: Path, req
         ("autohive-integrations-sdk<=2.0.1", "must declare a stable minimum version"),
         ("autohive-integrations-sdk~=1.0.1", "allows an SDK below the required minimum 1.0.2"),
         ("autohive-integrations-sdk>=1.0", "allows an SDK below the required minimum 1.0.2"),
-        ("autohive-integrations-sdk>=1.0.2b1", "must declare a stable minimum version"),
-        ("autohive-integrations-sdk>=3.0.0rc1", "must include a stable ~= or == pin"),
+        ("autohive-integrations-sdk>=1.0.2rc1", "must include a stable ~= or == pin"),
+        ("autohive-integrations-sdk>=3.0.0.dev0", "must include a stable ~= or == pin"),
+        ("autohive-integrations-sdk==2.1.0.post1", "must declare a stable minimum version"),
+        ("autohive-integrations-sdk==3.0.0rc1.post1", "must declare a stable minimum version"),
         ("autohive-integrations-sdk==3.0.0rc1+local", "must declare a stable minimum version"),
+        ("autohive-integrations-sdk==1.0.1rc1", "allows an SDK below the required minimum 1.0.2"),
         ("autohive-integrations-sdk>=2.0.1", r"autohive-integrations-sdk>=2\.0\.1.*must include a stable ~= or == pin"),
         ("autohive-integrations-sdk>2.0.1", "must include a stable ~= or == pin"),
         ("Autohive.Integrations.SDK>=1.0.2", r"Pin the SDK with ~=1\.0\.2"),
@@ -52,7 +55,7 @@ def test_read_sdk_requirement_accepts_supported_lower_bounds(tmp_path: Path, req
             "autohive-integrations-sdk>=2.0.1,<3",
             r"autohive-integrations-sdk<3,>=2\.0\.1.*must include a stable ~= or == pin",
         ),
-        ("autohive-integrations-sdk>=2.0.1,==2.0.1b1", "must include a stable ~= or == pin"),
+        ("autohive-integrations-sdk>=2.0.1,==2.0.1.post1", "must include a stable ~= or == pin"),
         # The pin after --config-settings is an option value, not a version specifier.
         ("autohive-integrations-sdk>=2.0.1 --config-settings=example=~=2.0.1", "must include a stable ~= or == pin"),
         ("autohive-integrations-sdk>=2.0.1 # ~=2.0.1", "must include a stable ~= or == pin"),
@@ -78,9 +81,18 @@ def test_read_sdk_requirement_rejects_missing_or_unsupported_lower_bounds(
         ("autohive-integrations-sdk~=3.0.0rc1", "3.0.0rc1"),
         ("autohive-integrations-sdk~=3.0.0RC2", "3.0.0RC2"),
         ("autohive-integrations-sdk>=2.0.1,==3.0.0rc1", "3.0.0rc1"),
+        ("autohive-integrations-sdk==3.0.0.dev0", "3.0.0.dev0"),
+        ("autohive-integrations-sdk~=3.0.0.dev0", "3.0.0.dev0"),
+        ("autohive-integrations-sdk==3.0.0a1", "3.0.0a1"),
+        ("autohive-integrations-sdk~=3.0.0b1", "3.0.0b1"),
+        ("autohive-integrations-sdk==3.0.0rc1.dev1", "3.0.0rc1.dev1"),
+        # Pip reads these as 3.0.0rc1 and 3.0.0b2, and writes that form in the installed package.
+        ("autohive-integrations-sdk==3.0.0-rc1", "3.0.0-rc1"),
+        ("autohive-integrations-sdk==3.0.0.rc1", "3.0.0.rc1"),
+        ("autohive-integrations-sdk==3.0.0beta2", "3.0.0beta2"),
     ],
 )
-def test_read_sdk_requirement_counts_a_release_candidate_as_its_release(
+def test_read_sdk_requirement_reads_a_pre_release_as_the_release_it_comes_before(
     tmp_path: Path, requirement: str, version_text: str
 ) -> None:
     requirements = tmp_path / "requirements.txt"
@@ -92,34 +104,11 @@ def test_read_sdk_requirement_counts_a_release_candidate_as_its_release(
     assert parsed.version_text == version_text
 
 
-@pytest.mark.parametrize(
-    "version",
-    [
-        # Other pre-releases.
-        "3.0.0.dev0",
-        "3.0.0a1",
-        "3.0.0b1",
-        # Other spellings of a release candidate, which the platform does not read.
-        "3.0.0-rc1",
-        "3.0.0.rc1",
-        "3.0.0_rc1",
-        "3.0.0c1",
-        "3.0.0pre1",
-        "3.0.0rc",
-        # A release candidate with another part.
-        "3.0.0rc1.post1",
-        "3.0.0rc1.dev1",
-    ],
-)
-@pytest.mark.parametrize("operator", ["==", "~="])
-def test_read_sdk_requirement_rejects_other_pre_releases_and_spellings(
-    tmp_path: Path, operator: str, version: str
-) -> None:
+def test_read_sdk_requirement_accepts_a_pre_release_pin_next_to_a_stable_lower_bound(tmp_path: Path) -> None:
     requirements = tmp_path / "requirements.txt"
-    requirements.write_text(f"autohive-integrations-sdk{operator}{version}\n", encoding="utf-8")
+    requirements.write_text("autohive-integrations-sdk>=2.0.1,==2.0.1rc1\n", encoding="utf-8")
 
-    with pytest.raises(SdkRequirementError, match="must declare a stable minimum version"):
-        read_sdk_requirement(requirements)
+    assert read_sdk_requirement(requirements).version == (2, 0, 1)
 
 
 def test_read_sdk_requirement_rejects_environment_marker(tmp_path: Path) -> None:
@@ -291,7 +280,12 @@ def test_structure_check_warns_about_an_exact_pin_in_any_position(tmp_path: Path
 
 @pytest.mark.parametrize(
     "requirement",
-    ["autohive-integrations-sdk~=3.0.0", "autohive-integrations-sdk~=3.0.0rc1", "autohive-integrations-sdk~=3.1"],
+    [
+        "autohive-integrations-sdk~=3.0.0",
+        "autohive-integrations-sdk~=3.0.0rc1",
+        "autohive-integrations-sdk~=3.0.0.dev0",
+        "autohive-integrations-sdk~=3.1",
+    ],
 )
 def test_structure_check_accepts_an_sdk_3_pin_without_warnings(tmp_path: Path, requirement: str) -> None:
     validator = IntegrationValidator(_integration(tmp_path, requirement))
