@@ -697,3 +697,89 @@ async def test_optional_body_escaped_input(tmp_path):
     assert "json" not in ctx.fetch.call_args.kwargs and "data" not in ctx.fetch.call_args.kwargs
     assert (await integration.execute_action("send", {"payload.text": "ok"}, ctx)).type == ResultType.ACTION
     assert ctx.fetch.call_args.kwargs["json"] == "ok"
+
+
+@pytest.mark.parametrize("direction,flag", [("request", "readOnly"), ("response", "writeOnly")])
+@pytest.mark.parametrize("composition", ["allOf", "anyOf", "oneOf"])
+@pytest.mark.parametrize("keyword", ["example", "default", "enum", "const"])
+def test_sibling_annotations_follow_field_direction(direction, flag, composition, keyword):
+    choice = [{"secret": "private-marker", "name": "public"}]
+    items = object_schema({"secret": {"type": "string", flag: True}, "name": {"type": "string"}})
+    model = {
+        composition: [
+            object_schema({"rows": {"type": "array", "items": items}}),
+            object_schema(
+                {
+                    "rows": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                        keyword: [choice] if keyword == "enum" else choice,
+                    }
+                }
+            ),
+        ]
+    }
+    result = schema(model, direction)
+    assert "private-marker" not in json.dumps(result)
+    assert "public" in json.dumps(result)
+
+
+def test_composed_response_generated_files_and_tests(tmp_path):
+    model = {
+        "allOf": [
+            object_schema({"secret": {"type": "string", "writeOnly": True}}),
+            {"type": "object", "example": {"secret": "private-marker"}},
+        ]
+    }
+    out = tmp_path / "generated"
+    generate(api(model), "choice-test", out)
+    for path in out.rglob("*"):
+        if path.suffix in {".py", ".json"}:
+            assert "private-marker" not in path.read_text("utf8")
+    subprocess.run([sys.executable, "-m", "pytest", "tests", "-q", "-o", "asyncio_mode=auto"], cwd=out, check=True)
+
+
+@pytest.mark.asyncio
+async def test_chained_request_sample_uses_runtime_projection(tmp_path):
+    model = object_schema({"id": {"type": "integer", "readOnly": True}, "name": {"type": "string"}})
+    model["additionalProperties"] = False
+    spec = api(model)
+    post = api(body=model)["paths"]["/items"]["get"]
+    post["operationId"] = "postThing"
+    post["parameters"] = [{"name": "filter", "in": "query", "schema": model, "required": True}]
+    spec["paths"]["/items"]["post"] = post
+    action = {
+        "description": "Copy item.",
+        "input_schema": object_schema({"send": {"type": "boolean", "example": True}}),
+        "steps": [
+            {"id": "read", "operation": "getThing"},
+            {
+                "id": "write",
+                "operation": "postThing",
+                "when": {"from": "inputs.send", "equals": True},
+                "arguments": {
+                    "body": {"from": "steps.read.body"},
+                    "query": {"filter": {"from": "steps.read.body"}},
+                },
+            },
+        ],
+        "outputs": {"value": {"from": "steps.write.body"}, "id": {"from": "steps.read.body.id"}},
+    }
+    out = tmp_path / "generated"
+    generate(spec, "copy-test", out, {"actions": {"copy_item": action}})
+    _, integration = load_generated(out)
+    ctx = context(response({"id": 1, "name": "ok"}), response("done"))
+    result = await integration.execute_action("copy_item", {"send": True}, ctx)
+    assert result.result.data == {"id": 1, "value": "done"}
+    assert ctx.fetch.await_count == 2
+    assert ctx.fetch.call_args.kwargs["json"] == {"name": "ok"}
+    assert ctx.fetch.call_args.args[0].endswith("/items?name=ok")
+
+
+@pytest.mark.parametrize("ref", ["literal", "#/info"])
+def test_const_with_literal_reference(tmp_path, ref):
+    value = {"$ref": ref}
+    spec = api({"type": "object", "const": value})
+    spec["openapi"] = "3.1.0"
+    config = generate(spec, "literal-test", tmp_path / "generated")
+    assert config["actions"]["get_thing"]["output_schema"]["properties"]["result"]["enum"] == [value]

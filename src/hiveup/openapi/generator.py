@@ -129,7 +129,7 @@ NAMED_MAPS = {
     "callbacks",
     "paths",
 }
-LITERAL_ANNOTATIONS = {"example", "default", "enum", "value"}
+LITERAL_ANNOTATIONS = {"example", "default", "enum", "const", "value"}
 
 
 def dereference(value, root, stack=(), *, named_map=False):
@@ -784,6 +784,10 @@ def numeric_sample(model, kind):
     raise GenerationError("Cannot create a valid numeric test sample. Add a schema example.")
 
 
+def _valid_request_sample(value, model):
+    return Draft7Validator(model).is_valid(runtime_support.project_fields(value, model))
+
+
 def sample(value):
     for composition in ("oneOf", "anyOf", "allOf"):
         if composition not in value or "example" in value or "default" in value or "enum" in value:
@@ -1001,12 +1005,12 @@ def render(config, actions, operations, module, custom_configs, records, environ
                     group = values.get(parameter["in"], {})
                     if parameter["name"] in group:
                         require(
-                            Draft7Validator(parameter["schema"]).is_valid(group[parameter["name"]]),
+                            _valid_request_sample(group[parameter["name"]], parameter["schema"]),
                             f"Test sample for {name} does not match a request parameter. Add schema examples.",
                         )
                 if "body" in values:
                     require(
-                        Draft7Validator(operation["body"]["schema"]).is_valid(values["body"]),
+                        _valid_request_sample(values["body"], operation["body"]["schema"]),
                         f"Test sample for {name} does not match the request body. Add schema examples.",
                     )
             status = min(operation["responses"])

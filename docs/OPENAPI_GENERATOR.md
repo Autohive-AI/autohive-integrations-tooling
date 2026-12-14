@@ -523,6 +523,9 @@ support for every feature of that version.
 | Servers | One HTTPS server per operation, fixed or enum server variables, restricted GET URLs | Dynamic links require approved HTTPS locations. No arbitrary hosts. |
 | Files | Inline `{name, contentType, content}` objects with base64 content and opt-in binary GET redirects | 16 MiB maximum decoded file size and total encoded multipart request body. No streaming, resumable uploads or SDK 3 File objects. Downloads have a 30-second timeout and no retries. |
 
+Check that each `enum` has at least one value. An empty `enum` permits no
+values and can cause an `IndexError` during test sample generation.
+
 JSON Schema formats remain annotations. The checks are not a complete OpenAPI validator.
 Validate the provider contract separately. Check the actual provider behavior, permissions,
 parameter encoding, defaults, and rate limits before release.
@@ -596,6 +599,11 @@ underscores, and hyphens. This supports a fixed set of regions or tenants, not a
 customer-supplied domains. A separate configuration is needed for each unrestricted tenant.
 
 ## Bounded pagination
+
+For optional or indexed paths, supply a synthetic response example that includes
+each parent object and enough array entries to reach the selected index. For
+`groups.1.items`, include at least two groups. Without an example, generation
+can fail when the test sample omits the parent or contains only one group.
 
 ```yaml
 actions:
@@ -850,7 +858,7 @@ earlier pages contained no items. The action never reports partial data as compl
 ## Generation history and later edits
 
 Every emitted Python file has a comment with the OpenAPI generator version and HiveUp
-package version. The current generator component version is `0.4.3`. Named sections identify
+package version. The current generator component version is `0.4.4`. Named sections identify
 runtime helpers, operation definitions, action handlers, and test code. Original text hashes
 are saved in `.hiveup-openapi.json`; keep that file unchanged.
 

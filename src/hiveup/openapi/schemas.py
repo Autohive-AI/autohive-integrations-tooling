@@ -65,7 +65,56 @@ SCHEMA_KEYS = {
 }
 
 
+def _branches(model):
+    yield model
+    for keyword in ("allOf", "anyOf", "oneOf"):
+        for branch in model.get(keyword, []):
+            yield from _branches(branch)
+
+
+def _project_annotations(models):
+    """Apply the same field exclusions to every schema at this instance path."""
+    peers = [branch for model in models for branch in _branches(model)]
+    hidden = {name for peer in peers for name in peer.get("x-hiveup-hidden", ())}
+    view = {"allOf": models}
+    children = {}
+    for peer in peers:
+        properties = peer.get("properties", {})
+        for name in hidden:
+            properties.pop(name, None)
+        if hidden and "required" in peer:
+            peer["required"] = [name for name in peer["required"] if name not in hidden]
+            if not peer["required"]:
+                peer.pop("required")
+        for name, child in properties.items():
+            children.setdefault(("properties", name), []).append(child)
+        for key in ("items", "additionalProperties"):
+            if isinstance(peer.get(key), dict):
+                children.setdefault((key,), []).append(peer[key])
+    for group in children.values():
+        _project_annotations(group)
+    for peer in peers:
+        for key in ("example", "default"):
+            if key in peer:
+                peer[key] = project_fields(peer[key], view)
+        if "enum" in peer and schema_types(peer) & {"object", "array"}:
+            # Alternatives may differ only in fields hidden in this direction.
+            projected = []
+            for item in peer["enum"]:
+                visible = project_fields(item, view)
+                if not Draft7Validator({"enum": projected}).is_valid(visible):
+                    projected.append(visible)
+            peer["enum"] = projected
+
+
 def schema(value, direction=None):
+    result = _convert(value, direction)
+    if direction:
+        _project_annotations([result])
+    return result
+
+
+def _convert(value, direction):
     require(isinstance(value, dict), "schema must be an object.")
     require(not set(value) - SCHEMA_KEYS, f"Unsupported fields at schema: {sorted(set(value) - SCHEMA_KEYS)}")
     require("xml" not in value, "XML schema metadata is not supported.")
@@ -102,7 +151,7 @@ def schema(value, direction=None):
     for composition in ("allOf", "oneOf", "anyOf"):
         if composition in result:
             require(isinstance(result[composition], list) and result[composition], "Composite schemas need branches.")
-            result[composition] = [schema(branch, direction) for branch in result[composition]]
+            result[composition] = [_convert(branch, direction) for branch in result[composition]]
             branches.extend(result[composition])
     kind = result.get("type")
     if kind is None and branches:
@@ -138,7 +187,7 @@ def schema(value, direction=None):
             and (direction == "request" and prop.get("readOnly") or direction == "response" and prop.get("writeOnly"))
         }
         result["properties"] = {
-            name: schema(prop, direction) for name, prop in properties.items() if name not in hidden
+            name: _convert(prop, direction) for name, prop in properties.items() if name not in hidden
         }
         if hidden:
             result["x-hiveup-hidden"] = sorted(hidden)
@@ -153,11 +202,11 @@ def schema(value, direction=None):
             if not result["required"]:
                 result.pop("required")
         if isinstance(result.get("additionalProperties"), dict):
-            result["additionalProperties"] = schema(result["additionalProperties"], direction)
+            result["additionalProperties"] = _convert(result["additionalProperties"], direction)
     if "array" in kinds:
         require("items" in result or branches, "Array schemas must declare items.")
         if "items" in result:
-            result["items"] = schema(result["items"], direction)
+            result["items"] = _convert(result["items"], direction)
     for bound in ("Minimum", "Maximum"):
         key = "exclusive" + bound
         if isinstance(result.get(key), bool):
@@ -166,17 +215,6 @@ def schema(value, direction=None):
             if result.pop(key):
                 require(inclusive_key in result, f"{key} requires {inclusive_key}.")
                 result[key] = result.pop(inclusive_key)
-    for key in ("example", "default"):
-        if key in result and direction:
-            result[key] = project_fields(result[key], result)
-    if direction and isinstance(result.get("enum"), list) and {"object", "array"}.intersection(kinds):
-        # Distinct alternatives may differ only in fields hidden in this direction.
-        projected = []
-        for item in result["enum"]:
-            visible = project_fields(item, result)
-            if not Draft7Validator({"enum": projected}).is_valid(visible):
-                projected.append(visible)
-        result["enum"] = projected
     if nullable and "null" not in kinds:
         result["type"] = [*kinds, "null"]
         if branches:
