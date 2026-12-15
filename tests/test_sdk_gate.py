@@ -4,6 +4,8 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+import hiveup.cli as cli
+from hiveup.checks.static import check_json
 from hiveup.cli import _emit_github_annotations, _write_github_outputs, app, run_validation
 from hiveup.core.results import CheckResult, SkippedIntegration, ValidationReport
 from hiveup.core.sdk_gate import gate_skip_reason
@@ -136,7 +138,11 @@ def test_ci_gate_reports_skips_and_writes_no_comment_when_everything_is_skipped(
     assert "comment_path<<EOF_comment_path\n\nEOF_comment_path" in output_text
 
 
-def test_ci_gate_lists_skips_in_the_comment_when_other_integrations_are_validated(mixed_repo: Path) -> None:
+def test_ci_gate_lists_skips_in_the_comment_when_other_integrations_are_validated(
+    mixed_repo: Path, monkeypatch
+) -> None:
+    # Run only the JSON check: the full CI profile builds environments and calls pip-audit.
+    monkeypatch.setattr(cli, "available_checks", lambda **kwargs: {"json": check_json})
     comment = mixed_repo / "comment.md"
 
     result = CliRunner().invoke(
@@ -144,6 +150,7 @@ def test_ci_gate_lists_skips_in_the_comment_when_other_integrations_are_validate
         ["ci", "current", "next", "--sdk-gate", "--comment-file", str(comment), "--json"],
     )
 
+    assert result.exit_code == 0, result.output
     payload = json.loads(result.output[result.output.index("{") :])
     assert [skipped["integration"] for skipped in payload["skipped"]] == ["next"]
     assert {entry["integration"] for entry in payload["results"]} == {"current"}
