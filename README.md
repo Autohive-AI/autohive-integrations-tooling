@@ -121,6 +121,7 @@ jobs:
 | `python_version` | No | `3.13` | Python version to use |
 | `post_comment` | No | `true` | Post a sticky PR comment with results |
 | `comment_header` | No | `validation-results` | Header used to identify the sticky PR comment |
+| `sdk_gate` | No | `false` | Skip integrations that another HiveUp major version validates. See [Running two HiveUp major versions](#running-two-hiveup-major-versions) |
 
 \* Either `base_ref` or `directories` must be provided.
 
@@ -129,6 +130,7 @@ jobs:
 | Output | Description |
 |--------|-------------|
 | `directories` | Space-separated list of validated directories |
+| `skipped_directories` | Space-separated list of directories that `sdk_gate` left for another HiveUp major version |
 | `structure_result` | `success`, `failure`, or `skipped` |
 | `code_result` | `success`, `failure`, or `skipped` |
 | `tests_result` | `success`, `failure`, or `skipped` |
@@ -140,6 +142,26 @@ jobs:
 | `readme_output` | Full output of the README check |
 | `version_output` | Full output of the version check |
 | `comment_path` | Path to the rendered Markdown PR comment body, useful for fork-safe comment posting from a separate workflow |
+
+### Running two HiveUp major versions
+
+A repository whose integrations pin different SDK major versions runs HiveUp 2 and
+HiveUp 3 as two jobs, each with `sdk_gate: 'true'`. Each version reads the SDK major
+version from every changed integration's `requirements.txt` and skips the integrations
+that the other version validates, so each integration is validated exactly once:
+
+| HiveUp | Validates |
+|--------|-----------|
+| `v2` | SDK major version below 3 |
+| `v3` | SDK 3 or later, and a `requirements.txt` that is missing, cannot be decoded, or has no SDK version |
+
+A skipped integration is listed in the PR comment, in a `::notice::` annotation, and in
+the `skipped_directories` output, and it does not make the job fail. When a version skips
+every changed integration, it writes no PR comment and deletes its earlier comment. Give
+each job its own `comment_header`, so that one job does not delete the comment of the other.
+
+Without `sdk_gate`, HiveUp validates every integration as before. `hiveup validate`,
+`check`, `test` and `package` never skip an integration.
 
 ### PR Comment
 

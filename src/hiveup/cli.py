@@ -28,7 +28,8 @@ from hiveup.checks.structure import (
     is_root_python_entry_point,
 )
 from hiveup.core.discovery import changed_integrations, discover_integrations, explicit_integrations
-from hiveup.core.results import CheckMessage, CheckResult, ValidationReport
+from hiveup.core.results import CheckMessage, CheckResult, SkippedIntegration, ValidationReport
+from hiveup.core.sdk_gate import gate_skip_reason
 from hiveup.packaging import PackageBuildError, build_package
 from hiveup.release import (
     ReleaseManifestError,
@@ -141,6 +142,14 @@ def ci(
     comment_file: Annotated[Path | None, typer.Option("--comment-file", help="Write PR-comment markdown.")] = None,
     output_file: Annotated[Path | None, typer.Option("--output-file", help="Append GitHub Action outputs.")] = None,
     commit: Annotated[str | None, typer.Option("--commit", help="Commit SHA to identify in CI output.")] = None,
+    sdk_gate: Annotated[
+        bool,
+        typer.Option(
+            "--sdk-gate",
+            help="Skip integrations whose SDK major version another HiveUp major version validates. "
+            "Use it when CI runs more than one HiveUp major version.",
+        ),
+    ] = False,
 ) -> None:
     """Run the CI validation profile."""
 
@@ -148,6 +157,7 @@ def ci(
         dirs or [],
         changed=not bool(dirs),
         base_ref=base_ref,
+        sdk_gate=sdk_gate,
     )
     dirs_output = _report_dirs(report)
     written_comment_file = None
@@ -427,6 +437,7 @@ def run_validation(
     skip: set[str] | None = None,
     only: set[str] | None = None,
     fix: bool = False,
+    sdk_gate: bool = False,
 ) -> ValidationReport:
     root = Path.cwd()
     try:
@@ -469,17 +480,30 @@ def run_validation(
             ]
         )
 
+    skipped: list[SkippedIntegration] = []
+    if sdk_gate:
+        owned = []
+        for integration in integrations:
+            reason = gate_skip_reason(integration)
+            if reason is None:
+                owned.append(integration)
+            else:
+                skipped.append(SkippedIntegration(_display_dir(root, integration), reason))
+        integrations = owned
+
     results: list[CheckResult] = []
     for integration in integrations:
         for check_name in sorted(selected_names, key=list(checks).index):
             results.append(checks[check_name](integration))
-    directories = []
-    for integration in integrations:
-        try:
-            directories.append(integration.resolve().relative_to(root.resolve()).as_posix())
-        except ValueError:
-            directories.append(integration.resolve().as_posix())
-    return ValidationReport(results, directories=directories)
+    directories = [_display_dir(root, integration) for integration in integrations]
+    return ValidationReport(results, directories=directories, skipped=skipped)
+
+
+def _display_dir(root: Path, integration: Path) -> str:
+    try:
+        return integration.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return integration.resolve().as_posix()
 
 
 def _select_integrations(root: Path, dirs: list[Path], *, changed: bool, base_ref: str | None) -> list[Path]:
@@ -504,6 +528,8 @@ def _report_dirs(report: ValidationReport) -> str:
 
 
 def _emit_github_annotations(report: ValidationReport) -> None:
+    for skipped in report.skipped:
+        print(f"::notice::{_escape_annotation(f'Skipped {skipped.integration}: {skipped.reason}')}")
     for result in report.results:
         for message in result.messages:
             if message.severity not in {"error", "warning"}:
@@ -525,7 +551,11 @@ def _write_github_outputs(
     comment_file: Path | None,
     dirs: str,
 ) -> None:
-    values = {"directories": dirs, "comment_path": str(comment_file or "")}
+    values = {
+        "directories": dirs,
+        "skipped_directories": " ".join(skipped.integration for skipped in report.skipped),
+        "comment_path": str(comment_file or ""),
+    }
     grouped_checks = set().union(*GROUPS.values())
     run_errors = [
         result

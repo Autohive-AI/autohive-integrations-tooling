@@ -30,9 +30,18 @@ class CheckResult:
 
 
 @dataclass
+class SkippedIntegration:
+    """An integration that `hiveup ci --sdk-gate` left for another HiveUp major version."""
+
+    integration: str
+    reason: str
+
+
+@dataclass
 class ValidationReport:
     results: list[CheckResult]
     directories: list[str] = field(default_factory=list)
+    skipped: list[SkippedIntegration] = field(default_factory=list)
 
     def has_failures(self) -> bool:
         return any(result.status in {"failed", "error"} for result in self.results)
@@ -51,7 +60,11 @@ class ValidationReport:
             if result.test_results is None:
                 del value["test_results"]
             results.append(value)
-        return {"results": results, "exit_code": self.exit_code()}
+        return {
+            "results": results,
+            "skipped": [asdict(skipped) for skipped in self.skipped],
+            "exit_code": self.exit_code(),
+        }
 
     def by_integration(self) -> dict[str, list[CheckResult]]:
         grouped: dict[str, list[CheckResult]] = {}

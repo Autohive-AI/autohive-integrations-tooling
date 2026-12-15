@@ -15,6 +15,12 @@ STATUS_ICON = {
 
 
 def render_report(report: ValidationReport) -> None:
+    if report.skipped:
+        print("\nSkipped by the SDK gate")
+        print("=" * 80)
+        for skipped in report.skipped:
+            print(f"{STATUS_ICON['skipped']} {skipped.integration}: {skipped.reason}")
+
     if not report.results:
         print("No integrations to validate.")
         return

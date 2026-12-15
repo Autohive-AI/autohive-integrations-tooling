@@ -106,6 +106,53 @@ def test_action_passes_expression_inputs_via_environment_without_shell_evaluatio
     assert arguments[:4] == ["ci", "--base-ref", environment["HIVEUP_BASE_REF"], "safe;touch"]
     assert "$(touch" in arguments
     assert "*.py" in arguments
+    assert "--sdk-gate" not in arguments
+
+
+@pytest.mark.parametrize(
+    ("value", "returncode", "gated"),
+    [("true", 0, True), ("false", 0, False), ("", 0, False), ("yes", 1, False)],
+)
+def test_action_passes_sdk_gate_only_when_enabled(tmp_path: Path, value: str, returncode: int, gated: bool) -> None:
+    action = yaml.safe_load((ROOT / "action.yml").read_text(encoding="utf-8"))
+    assert action["inputs"]["sdk_gate"]["default"] == "false"
+    ci_step = next(step for step in action["runs"]["steps"] if step.get("name") == "Run hiveup CI validation")
+    assert ci_step["env"]["HIVEUP_SDK_GATE"] == "${{ inputs.sdk_gate }}"
+
+    bash = os.environ.get("HIVEUP_TEST_BASH") or shutil.which("bash")
+    if bash is None:
+        pytest.skip("Bash is not available")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    captured = tmp_path / "arguments.json"
+    fake_hiveup = bin_dir / "hiveup"
+    fake_hiveup.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "open(os.environ['CAPTURED_ARGS'], 'w').write(json.dumps(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    fake_hiveup.chmod(0o755)
+    environment = os.environ.copy()
+    environment.update(
+        CAPTURED_ARGS=str(captured),
+        GITHUB_OUTPUT=str(tmp_path / "github-output"),
+        HIVEUP_BASE_REF="origin/master",
+        HIVEUP_COMMIT="abc123",
+        HIVEUP_DIRECTORIES="",
+        HIVEUP_RUNNER_TEMP=str(tmp_path),
+        HIVEUP_SDK_GATE=value,
+        PATH=f"{bin_dir}{os.pathsep}{environment['PATH']}",
+    )
+
+    result = subprocess.run([bash, "-c", ci_step["run"]], env=environment, capture_output=True, text=True)
+
+    assert result.returncode == returncode, result.stderr
+    if returncode:
+        assert "sdk_gate must be 'true' or 'false'" in result.stdout
+        assert not captured.exists()
+    else:
+        assert ("--sdk-gate" in json.loads(captured.read_text(encoding="utf-8"))) is gated
 
 
 def test_validate_static_checks_pass_good_integration() -> None:
