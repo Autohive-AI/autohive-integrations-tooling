@@ -71,7 +71,9 @@ def render_markdown(report: ValidationReport, *, commit: str = "", commit_msg: s
         header += "\n"
     if dirs:
         header += f"**Changed directories:** `{dirs}`\n"
-    if commit or dirs:
+    for skipped in report.skipped:
+        header += f"**Skipped:** `{skipped.integration}` — {skipped.reason}\n"
+    if commit or dirs or report.skipped:
         header += "\n"
 
     return header + "| Check | Result |\n" + "|-------|--------|\n" + "\n".join(rows) + "\n\n" + "\n".join(sections)

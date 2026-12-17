@@ -31,6 +31,11 @@ outputs:
   directories:
     description: Space-separated list of integration directories that were validated
     value: ${{ steps.ci.outputs.directories }}
+  skipped_directories:
+    description: >
+      Space-separated list of integration directories that were skipped because another
+      HiveUp major version validates their SDK major version
+    value: ${{ steps.ci.outputs.skipped_directories }}
   structure_result:
     description: "'success', 'failure', or 'skipped'"
     value: ${{ steps.ci.outputs.structure_result }}
@@ -109,7 +114,8 @@ runs:
           read -r -a DIR_ARGS <<< "$HIVEUP_DIRECTORIES"
         fi
         COMMENT_FILE="$HIVEUP_RUNNER_TEMP/validation-comment.md"
-        hiveup ci "${BASE_REF_ARGS[@]}" "${DIR_ARGS[@]}" \
+        # The ${ARRAY[@]+...} form keeps an empty array working under set -u in bash 3.2 (macOS).
+        hiveup ci ${BASE_REF_ARGS[@]+"${BASE_REF_ARGS[@]}"} ${DIR_ARGS[@]+"${DIR_ARGS[@]}"} \
           --github-annotations \
           --commit "$HIVEUP_COMMIT" \
           --comment-file "$COMMENT_FILE" \

@@ -132,6 +132,39 @@ def sdk_requirement_warnings(requirement: SdkRequirement) -> list[str]:
     return warnings
 
 
+def declared_sdk_major(requirements_path: Path) -> int | None:
+    """Return the SDK major version that requirements.txt asks for, or None when it cannot be read.
+
+    This function does not apply the SDK requirement policy. The CI SDK gate uses it to decide which
+    HiveUp major version validates an integration, and that HiveUp version then reports any policy
+    problem. The function reads the highest version from a ~=, ==, ===, >= or > specifier, and reads
+    a pre-release as the release that it comes before (3.0.0rc1 is SDK 3). It returns None when the
+    file is missing or cannot be decoded, or when it has no SDK requirement with a version.
+    """
+
+    try:
+        content = requirements_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+
+    majors = []
+    for requirement_text in requirement_lines(content):
+        try:
+            requirement = Requirement(requirement_text)
+        except InvalidRequirement:
+            continue
+        if canonicalize_name(requirement.name) != _SDK_NAME:
+            continue
+        for specifier in requirement.specifier:
+            if specifier.operator not in _LOWER_BOUND_OPERATORS:
+                continue
+            try:
+                majors.append(Version(specifier.version).release[0])
+            except InvalidVersion:
+                continue
+    return max(majors, default=None)
+
+
 def requirement_lines(content: str):
     """Yield direct requirement text, excluding pip options and without resolving includes."""
     for line in _logical_lines(content):
