@@ -121,7 +121,6 @@ jobs:
 | `python_version` | No | `3.13` | Python version to use |
 | `post_comment` | No | `true` | Post a sticky PR comment with results |
 | `comment_header` | No | `validation-results` | Header used to identify the sticky PR comment |
-| `sdk_gate` | No | `false` | Skip integrations that another HiveUp major version validates. See [Running two HiveUp major versions](#running-two-hiveup-major-versions) |
 
 \* Either `base_ref` or `directories` must be provided.
 
@@ -130,7 +129,7 @@ jobs:
 | Output | Description |
 |--------|-------------|
 | `directories` | Space-separated list of validated directories |
-| `skipped_directories` | Space-separated list of directories that `sdk_gate` left for another HiveUp major version |
+| `skipped_directories` | Space-separated list of directories skipped because another HiveUp major version validates them. See [Running two HiveUp major versions](#running-two-hiveup-major-versions) |
 | `structure_result` | `success`, `failure`, or `skipped` |
 | `code_result` | `success`, `failure`, or `skipped` |
 | `tests_result` | `success`, `failure`, or `skipped` |
@@ -145,10 +144,10 @@ jobs:
 
 ### Running two HiveUp major versions
 
-A repository whose integrations pin different SDK major versions runs HiveUp 2 and
-HiveUp 3 as two jobs, each with `sdk_gate: 'true'`. Each version reads the SDK major
-version from every changed integration's `requirements.txt` and skips the integrations
-that the other version validates, so each integration is validated exactly once:
+A repository whose integrations pin different SDK major versions runs HiveUp 2
+(`@v2`) and HiveUp 3 (`@v3`) as two jobs. The action reads the SDK major version from
+every changed integration's `requirements.txt` and skips the integrations that the
+other version validates, so each integration is validated exactly once:
 
 | HiveUp | Validates |
 |--------|-----------|
@@ -160,8 +159,8 @@ the `skipped_directories` output, and it does not make the job fail. When a vers
 every changed integration, it writes no PR comment and deletes its earlier comment. Give
 each job its own `comment_header`, so that one job does not delete the comment of the other.
 
-Without `sdk_gate`, HiveUp validates every integration as before. `hiveup validate`,
-`check`, `test` and `package` never skip an integration.
+Only `hiveup ci`, which the action runs, skips integrations. `hiveup validate`, `check`,
+`test` and `package` never skip an integration.
 
 ### PR Comment
 
@@ -203,7 +202,7 @@ For example, `2.1.0` means "the second tooling release for SDK v2" — it does n
 | `2.5.3` | Require a `~=` or `==` pin on the SDK requirement |
 | `2.5.4` | Scaffold SDK 2.1.0 starters with auth-matched test fixtures; warn on SDK requirements below 2.1.0 |
 | `2.5.5` | Correct fetch/structure validation, Lambda wheel selection, and local/CI reporting |
-| `2.6.0` | Opt-in `sdk_gate` so HiveUp 2 and 3 can run side by side; validate file unions; structured pytest results; accept SDK pre-release pins |
+| `2.6.0` | `hiveup ci` skips SDK 3+ integrations so HiveUp 2 and 3 can run side by side; validate file unions; structured pytest results; accept SDK pre-release pins |
 | `3.0.0` | Tooling targeting SDK v3 |
 
 The Python distribution, import package, and executable are all named `hiveup`.

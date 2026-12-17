@@ -26,21 +26,15 @@ inputs:
     description: Header used to identify the sticky PR comment
     required: false
     default: validation-results
-  sdk_gate:
-    description: >
-      Skip integrations that another HiveUp major version validates, based on the SDK major
-      version in each integration's requirements.txt. Set it to 'true' when the workflow also
-      runs the other HiveUp major version, so that each integration is validated exactly once.
-      HiveUp 2 validates SDK versions below 3.
-    required: false
-    default: 'false'
 
 outputs:
   directories:
     description: Space-separated list of integration directories that were validated
     value: ${{ steps.ci.outputs.directories }}
   skipped_directories:
-    description: Space-separated list of integration directories that sdk_gate left for another HiveUp major version
+    description: >
+      Space-separated list of integration directories that were skipped because another
+      HiveUp major version validates their SDK major version
     value: ${{ steps.ci.outputs.skipped_directories }}
   structure_result:
     description: "'success', 'failure', or 'skipped'"
@@ -105,7 +99,6 @@ runs:
         HIVEUP_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         HIVEUP_DIRECTORIES: ${{ inputs.directories }}
         HIVEUP_RUNNER_TEMP: ${{ runner.temp }}
-        HIVEUP_SDK_GATE: ${{ inputs.sdk_gate }}
       run: |
         set -euo pipefail
         if [[ -z "$HIVEUP_DIRECTORIES" && -z "$HIVEUP_BASE_REF" ]]; then
@@ -120,15 +113,9 @@ runs:
         if [[ -n "$HIVEUP_DIRECTORIES" ]]; then
           read -r -a DIR_ARGS <<< "$HIVEUP_DIRECTORIES"
         fi
-        GATE_ARGS=()
-        case "${HIVEUP_SDK_GATE:-false}" in
-          true) GATE_ARGS=(--sdk-gate) ;;
-          false) ;;
-          *) echo "::error::sdk_gate must be 'true' or 'false', got '$HIVEUP_SDK_GATE'"; exit 1 ;;
-        esac
         COMMENT_FILE="$HIVEUP_RUNNER_TEMP/validation-comment.md"
         # The ${ARRAY[@]+...} form keeps an empty array working under set -u in bash 3.2 (macOS).
-        hiveup ci ${BASE_REF_ARGS[@]+"${BASE_REF_ARGS[@]}"} ${DIR_ARGS[@]+"${DIR_ARGS[@]}"} ${GATE_ARGS[@]+"${GATE_ARGS[@]}"} \
+        hiveup ci ${BASE_REF_ARGS[@]+"${BASE_REF_ARGS[@]}"} ${DIR_ARGS[@]+"${DIR_ARGS[@]}"} \
           --github-annotations \
           --commit "$HIVEUP_COMMIT" \
           --comment-file "$COMMENT_FILE" \

@@ -142,22 +142,18 @@ def ci(
     comment_file: Annotated[Path | None, typer.Option("--comment-file", help="Write PR-comment markdown.")] = None,
     output_file: Annotated[Path | None, typer.Option("--output-file", help="Append GitHub Action outputs.")] = None,
     commit: Annotated[str | None, typer.Option("--commit", help="Commit SHA to identify in CI output.")] = None,
-    sdk_gate: Annotated[
-        bool,
-        typer.Option(
-            "--sdk-gate",
-            help="Skip integrations whose SDK major version another HiveUp major version validates. "
-            "Use it when CI runs more than one HiveUp major version.",
-        ),
-    ] = False,
 ) -> None:
-    """Run the CI validation profile."""
+    """Run the CI validation profile.
+
+    CI runs HiveUp 2 and HiveUp 3 side by side, so this command skips the integrations whose
+    SDK major version the other HiveUp major version validates (see hiveup.core.sdk_gate).
+    """
 
     report = run_validation(
         dirs or [],
         changed=not bool(dirs),
         base_ref=base_ref,
-        sdk_gate=sdk_gate,
+        sdk_gate=True,
     )
     dirs_output = _report_dirs(report)
     written_comment_file = None

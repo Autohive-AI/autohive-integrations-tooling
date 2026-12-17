@@ -1,14 +1,14 @@
 """Decide which HiveUp major version validates an integration.
 
-CI runs HiveUp 2 and HiveUp 3 side by side, and each one uses `hiveup ci --sdk-gate` to skip the
-integrations that the other one validates. The two rules together must cover every integration
+CI runs HiveUp 2 and HiveUp 3 side by side, and `hiveup ci` in each one skips the integrations
+that the other one validates. The two rules together must cover every integration
 exactly once, so that no integration is validated by neither version:
 
 - HiveUp 2 validates an integration whose requirements.txt asks for an SDK major version below 3.
 - HiveUp 3 validates every other integration: SDK 3 or later, and a requirements.txt that is
   missing, cannot be decoded, or has no SDK version. HiveUp 3 then reports those problems.
 
-This file is the only part of the gate that differs between the release/2.x and master branches.
+This file is the only part of the gate that differs between HiveUp 2 and HiveUp 3.
 """
 
 from __future__ import annotations

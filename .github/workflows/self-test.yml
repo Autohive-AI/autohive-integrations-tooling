@@ -613,13 +613,6 @@ jobs:
             structure: failure
             code: failure
             failure_text: missing_in_code
-          - name: input drift fixture
-            directory: tests/examples/input-drift
-            integration: input-drift
-            outcome: failure
-            structure: failure
-            code: failure
-            failure_text: requirements.txt
           - name: legacy Netlify fixture
             directory: tests/examples/netlify
             integration: netlify
@@ -703,6 +696,64 @@ jobs:
             grep -Fq "$EXPECTED_FAILURE_TEXT" \
               <<< "$STRUCTURE_OUTPUT"$'\n'"$CODE_OUTPUT"$'\n'"$TESTS_OUTPUT"
           fi
+
+  test-action-sdk-gate:
+    runs-on: ubuntu-latest
+    name: Test Action — SDK gate
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Add an SDK 3 integration fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp -R tests/examples/good-integration sdk3-fixture
+          printf 'autohive-integrations-sdk~=3.0.0rc1\n' > sdk3-fixture/requirements.txt
+
+      # input-drift has no requirements.txt, so HiveUp 3 validates it.
+      - name: Run local composite Action on SDK 2, SDK 3 and unpinned integrations
+        id: mixed
+        uses: ./
+        with:
+          directories: tests/examples/good-integration sdk3-fixture tests/examples/input-drift
+          post_comment: 'false'
+
+      - name: Verify only the SDK 2 integration was validated
+        shell: bash
+        env:
+          DIRECTORIES: ${{ steps.mixed.outputs.directories }}
+          SKIPPED: ${{ steps.mixed.outputs.skipped_directories }}
+          STRUCTURE_RESULT: ${{ steps.mixed.outputs.structure_result }}
+          COMMENT_PATH: ${{ steps.mixed.outputs.comment_path }}
+        run: |
+          set -euo pipefail
+          [ "$DIRECTORIES" = tests/examples/good-integration ]
+          [ "$SKIPPED" = 'sdk3-fixture tests/examples/input-drift' ]
+          [ "$STRUCTURE_RESULT" = success ]
+          [ -f "$COMMENT_PATH" ]
+          grep -Fq 'Integration: good-integration' "$COMMENT_PATH"
+          grep -Fq '**Skipped:** `sdk3-fixture` — requirements.txt asks for SDK 3' "$COMMENT_PATH"
+          grep -Fq '**Skipped:** `tests/examples/input-drift` — requirements.txt has no SDK version' "$COMMENT_PATH"
+
+      - name: Run local composite Action on integrations HiveUp 3 validates
+        id: skipped
+        uses: ./
+        with:
+          directories: sdk3-fixture tests/examples/input-drift
+          post_comment: 'false'
+
+      - name: Verify everything was skipped without a comment
+        shell: bash
+        env:
+          DIRECTORIES: ${{ steps.skipped.outputs.directories }}
+          SKIPPED: ${{ steps.skipped.outputs.skipped_directories }}
+          COMMENT_PATH: ${{ steps.skipped.outputs.comment_path }}
+        run: |
+          set -euo pipefail
+          [ -z "$DIRECTORIES" ]
+          [ "$SKIPPED" = 'sdk3-fixture tests/examples/input-drift' ]
+          [ -z "$COMMENT_PATH" ]
 
   test-action-changed-discovery:
     runs-on: ubuntu-latest

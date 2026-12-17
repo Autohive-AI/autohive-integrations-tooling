@@ -31,7 +31,7 @@ class CheckResult:
 
 @dataclass
 class SkippedIntegration:
-    """An integration that `hiveup ci --sdk-gate` left for another HiveUp major version."""
+    """An integration that `hiveup ci` skipped because another HiveUp major version validates it."""
 
     integration: str
     reason: str
