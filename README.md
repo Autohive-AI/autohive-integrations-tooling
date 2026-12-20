@@ -275,14 +275,14 @@ python -m twine check dist/*
 Install the resulting wheel as an isolated command-line tool:
 
 ```bash
-uv tool install --force ./dist/hiveup-2.6.0-py3-none-any.whl
+uv tool install --force ./dist/hiveup-3.0.0-py3-none-any.whl
 hiveup --version
 ```
 
 `pipx` is also supported:
 
 ```bash
-pipx install --force ./dist/hiveup-2.6.0-py3-none-any.whl
+pipx install --force ./dist/hiveup-3.0.0-py3-none-any.whl
 ```
 
 Rebuild and repeat the `--force` installation to upgrade a local build.
@@ -293,8 +293,8 @@ uv tool uninstall hiveup
 # or: pipx uninstall hiveup
 ```
 
-Pull-request CI builds both `hiveup-2.6.0-py3-none-any.whl` and
-`hiveup-2.6.0.tar.gz`, verifies their metadata, installs the wheel outside the
+Pull-request CI builds both `hiveup-3.0.0-py3-none-any.whl` and
+`hiveup-3.0.0.tar.gz`, verifies their metadata, installs the wheel outside the
 source checkout, exercises the supported CLI lifecycle, and uploads them as a
 GitHub Actions artifact. The scaffold smoke covers `create` and `init` with
 none, custom, and platform auth against SDK exactly 2.1.0 on Python 3.13. Its
