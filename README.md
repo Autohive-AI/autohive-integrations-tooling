@@ -120,7 +120,7 @@ jobs:
 | `directories` | No* | — | Space-separated list of directories to validate (skips auto-detection) |
 | `python_version` | No | `3.13` | Python version to use |
 | `post_comment` | No | `true` | Post a sticky PR comment with results |
-| `comment_header` | No | `validation-results` | Header used to identify the sticky PR comment |
+| `comment_header` | No | `validation-results-v3` | Header used to identify the sticky PR comment. HiveUp 2 defaults to `validation-results`, so the two versions keep separate comments |
 
 \* Either `base_ref` or `directories` must be provided.
 
@@ -156,11 +156,15 @@ other version validates, so each integration is validated exactly once:
 
 A skipped integration is listed in the PR comment, in a `::notice::` annotation, and in
 the `skipped_directories` output, and it does not make the job fail. When a version skips
-every changed integration, it writes no PR comment and deletes its earlier comment. Give
-each job its own `comment_header`, so that one job does not delete the comment of the other.
+every changed integration, it writes no PR comment and deletes its earlier comment. HiveUp 2
+and HiveUp 3 use different default `comment_header` values (`validation-results` and
+`validation-results-v3`), so one job does not delete the comment of the other. If you set
+`comment_header`, keep the two values different.
 
 Only `hiveup ci`, which the action runs, skips integrations. `hiveup validate`, `check`,
-`test` and `package` never skip an integration.
+`test` and `package` never skip an integration, so HiveUp 3 still validates SDK 1.x and
+2.x integrations locally. `hiveup create` and `hiveup init` scaffold SDK 2.1.0 until SDK
+3.0.0 is stable.
 
 ### PR Comment
 
@@ -203,7 +207,7 @@ For example, `2.1.0` means "the second tooling release for SDK v2" — it does n
 | `2.5.4` | Scaffold SDK 2.1.0 starters with auth-matched test fixtures; warn on SDK requirements below 2.1.0 |
 | `2.5.5` | Correct fetch/structure validation, Lambda wheel selection, and local/CI reporting |
 | `2.6.0` | `hiveup ci` skips SDK 3+ integrations so HiveUp 2 and 3 can run side by side; validate file unions; structured pytest results; accept SDK pre-release pins |
-| `3.0.0` | Tooling targeting SDK v3 |
+| `3.0.0` | `hiveup ci` validates SDK 3+ and unpinned integrations and skips SDK 1–2 integrations, which HiveUp 2 validates; separate default PR comment header |
 
 The Python distribution, import package, and executable are all named `hiveup`.
 `src/hiveup/__init__.py` is the single package-version source; build metadata
@@ -271,14 +275,14 @@ python -m twine check dist/*
 Install the resulting wheel as an isolated command-line tool:
 
 ```bash
-uv tool install --force ./dist/hiveup-2.6.0-py3-none-any.whl
+uv tool install --force ./dist/hiveup-3.0.0-py3-none-any.whl
 hiveup --version
 ```
 
 `pipx` is also supported:
 
 ```bash
-pipx install --force ./dist/hiveup-2.6.0-py3-none-any.whl
+pipx install --force ./dist/hiveup-3.0.0-py3-none-any.whl
 ```
 
 Rebuild and repeat the `--force` installation to upgrade a local build.
@@ -289,8 +293,8 @@ uv tool uninstall hiveup
 # or: pipx uninstall hiveup
 ```
 
-Pull-request CI builds both `hiveup-2.6.0-py3-none-any.whl` and
-`hiveup-2.6.0.tar.gz`, verifies their metadata, installs the wheel outside the
+Pull-request CI builds both `hiveup-3.0.0-py3-none-any.whl` and
+`hiveup-3.0.0.tar.gz`, verifies their metadata, installs the wheel outside the
 source checkout, exercises the supported CLI lifecycle, and uploads them as a
 GitHub Actions artifact. The scaffold smoke covers `create` and `init` with
 none, custom, and platform auth against SDK exactly 2.1.0 on Python 3.13. Its

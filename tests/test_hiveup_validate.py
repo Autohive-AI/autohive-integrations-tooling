@@ -55,7 +55,7 @@ def test_package_identity_and_version_have_one_source_of_truth() -> None:
     assert metadata["project"]["dynamic"] == ["version"]
     assert "version" not in metadata["project"]
     assert metadata["tool"]["setuptools"]["dynamic"]["version"] == {"attr": "hiveup.__version__"}
-    assert __version__ == "2.6.0"
+    assert __version__ == "3.0.0"
 
 
 def test_action_passes_expression_inputs_via_environment_without_shell_evaluation(tmp_path: Path) -> None:
@@ -1267,7 +1267,9 @@ def test_structure_recommends_sdk_210_without_failing(tmp_path: Path, specifier:
 
 
 def test_ci_reports_sdk_advisory_in_annotations_comments_and_outputs(tmp_path: Path, monkeypatch) -> None:
-    integration = _integration_with_entry_point(tmp_path / "old-sdk", "demo.py")
+    integration = _integration_with_entry_point(tmp_path / "exact-sdk", "demo.py")
+    # SDK 3, so that `hiveup ci` in HiveUp 3 validates the integration and does not skip it.
+    (integration / "requirements.txt").write_text("autohive-integrations-sdk==3.0.0rc1\n", encoding="utf-8")
     comment_file = tmp_path / "comment.md"
     output_file = tmp_path / "github-output.txt"
     # Exercise the real structure check and CI reporting without running unrelated dependency checks.
@@ -1288,10 +1290,10 @@ def test_ci_reports_sdk_advisory_in_annotations_comments_and_outputs(tmp_path: P
     )
 
     assert result.exit_code == 0, result.output
-    assert "::warning ::SDK requirement allows version 2.0.1, below the recommended 2.1.0" in result.output
+    assert "::warning ::autohive-integrations-sdk==3.0.0rc1 pins one exact version" in result.output
     comment = comment_file.read_text(encoding="utf-8")
     assert "| Structure | ⚠️ Passed with warnings |" in comment
-    assert "upgrade to autohive-integrations-sdk~=2.1.0 or later" in comment
+    assert "use autohive-integrations-sdk~=3.0.0rc1 so patch releases are installed" in comment
     assert "structure_result<<EOF_structure_result\nsuccess\n" in output_file.read_text(encoding="utf-8")
 
 
@@ -2129,7 +2131,8 @@ def test_structure_rules_apply_to_all_entry_points_without_cwd_assumptions(
 ) -> None:
     integration = _integration_with_entry_point(tmp_path / "supadata", "demo.py")
     (integration / "__init__.py").unlink()
-    (integration / "requirements.txt").write_text("autohive-integrations-sdk~=2.1.0\nsupadata\n", encoding="utf-8")
+    # SDK 3, so that `hiveup ci` in HiveUp 3 validates the integration and does not skip it.
+    (integration / "requirements.txt").write_text("autohive-integrations-sdk~=3.0.0rc1\nsupadata\n", encoding="utf-8")
     export = "demo = SDKRuntime.load()" if valid_export else "# demo = Integration.load()"
     (integration / "demo.py").write_text(
         "from autohive_integrations_sdk import Integration as SDKRuntime, ActionHandler\n"

@@ -23,9 +23,11 @@ inputs:
     required: false
     default: 'true'
   comment_header:
-    description: Header used to identify the sticky PR comment
+    description: >
+      Header used to identify the sticky PR comment. HiveUp 2 uses validation-results by default,
+      so the default here is different and the two versions do not replace each other's comment.
     required: false
-    default: validation-results
+    default: validation-results-v3
 
 outputs:
   directories:

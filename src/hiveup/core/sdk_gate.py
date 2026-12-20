@@ -17,15 +17,13 @@ from pathlib import Path
 
 from hiveup.sdk_requirement import declared_sdk_major
 
-OTHER_HIVEUP = "HiveUp 3"
+OTHER_HIVEUP = "HiveUp 2"
 
 
 def gate_skip_reason(integration_dir: Path) -> str | None:
     """Return why another HiveUp major version validates the integration, or None when this one does."""
 
     major = declared_sdk_major(integration_dir / "requirements.txt")
-    if major is None:
-        return f"requirements.txt has no SDK version that HiveUp 2 can read — {OTHER_HIVEUP} validates it"
-    if major >= 3:
+    if major is not None and major < 3:
         return f"requirements.txt asks for SDK {major} — {OTHER_HIVEUP} validates it"
     return None
