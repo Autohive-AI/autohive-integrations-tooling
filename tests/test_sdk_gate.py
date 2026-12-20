@@ -56,19 +56,21 @@ def test_declared_sdk_major_is_none_for_a_missing_or_undecodable_file(tmp_path: 
 @pytest.mark.parametrize(
     ("content", "validated_here"),
     [
-        ("autohive-integrations-sdk~=1.0.2\n", True),
-        ("autohive-integrations-sdk~=2.1.0\n", True),
+        ("autohive-integrations-sdk~=1.0.2\n", False),
+        ("autohive-integrations-sdk~=2.1.0\n", False),
         # HiveUp 2 validates a pin below the SDK minimum and reports the policy error itself.
-        ("autohive-integrations-sdk==0.1.2\n", True),
-        ("autohive-integrations-sdk>=2.0\n", True),
-        ("autohive-integrations-sdk~=3.0.0rc1\n", False),
-        ("autohive-integrations-sdk~=3.0\n", False),
-        ("autohive-integrations-sdk~=4.0\n", False),
-        ("requests==2.32.0\n", False),
-        (None, False),
+        ("autohive-integrations-sdk==0.1.2\n", False),
+        ("autohive-integrations-sdk>=2.0\n", False),
+        ("autohive-integrations-sdk~=3.0.0rc1\n", True),
+        ("autohive-integrations-sdk~=3.0\n", True),
+        ("autohive-integrations-sdk~=4.0\n", True),
+        # HiveUp 3 validates a requirements.txt without an SDK version and reports the error itself.
+        ("requests==2.32.0\n", True),
+        ("autohive-integrations-sdk<3\n", True),
+        (None, True),
     ],
 )
-def test_hiveup_2_validates_only_sdk_versions_below_3(
+def test_hiveup_3_validates_sdk_3_or_later_and_unreadable_requirements(
     tmp_path: Path, content: str | None, validated_here: bool
 ) -> None:
     if content is not None:
@@ -78,7 +80,7 @@ def test_hiveup_2_validates_only_sdk_versions_below_3(
 
     assert (reason is None) is validated_here
     if reason is not None:
-        assert "HiveUp 3 validates it" in reason
+        assert "HiveUp 2 validates it" in reason
 
 
 def _integration(root: Path, name: str, requirements: str | None) -> Path:
@@ -107,25 +109,25 @@ def test_run_validation_without_the_gate_validates_every_integration(mixed_repo:
     assert report.skipped == []
 
 
-def test_run_validation_with_the_gate_skips_integrations_for_hiveup_3(mixed_repo: Path) -> None:
+def test_run_validation_with_the_gate_skips_integrations_for_hiveup_2(mixed_repo: Path) -> None:
     report = run_validation(sorted(mixed_repo.iterdir()), only={"json"}, sdk_gate=True)
 
-    assert report.directories == ["current", "legacy"]
-    assert [result.integration for result in report.results] == ["current", "legacy"]
-    assert [skipped.integration for skipped in report.skipped] == ["next", "unpinned"]
-    assert "SDK 3" in report.skipped[0].reason
-    assert "no SDK version" in report.skipped[1].reason
+    assert report.directories == ["next", "unpinned"]
+    assert [result.integration for result in report.results] == ["next", "unpinned"]
+    assert [skipped.integration for skipped in report.skipped] == ["current", "legacy"]
+    assert "SDK 2" in report.skipped[0].reason
+    assert "SDK 1" in report.skipped[1].reason
     assert report.exit_code() == 0
 
 
 def test_validate_never_skips_an_integration(mixed_repo: Path, monkeypatch) -> None:
     monkeypatch.setattr("hiveup.cli.available_checks", lambda **kwargs: {"json": check_json})
 
-    result = CliRunner().invoke(app, ["validate", "next", "unpinned", "--json"])
+    result = CliRunner().invoke(app, ["validate", "legacy", "current", "--json"])
 
     payload = json.loads(result.output[result.output.index("{") :])
     assert payload["skipped"] == []
-    assert {entry["integration"] for entry in payload["results"]} == {"next", "unpinned"}
+    assert {entry["integration"] for entry in payload["results"]} == {"legacy", "current"}
 
 
 def test_ci_reports_skips_and_writes_no_comment_when_everything_is_skipped(mixed_repo: Path) -> None:
@@ -134,17 +136,17 @@ def test_ci_reports_skips_and_writes_no_comment_when_everything_is_skipped(mixed
 
     result = CliRunner().invoke(
         app,
-        ["ci", "next", "unpinned", "--github-annotations"]
+        ["ci", "legacy", "current", "--github-annotations"]
         + ["--comment-file", str(comment), "--output-file", str(outputs)],
     )
 
     assert result.exit_code == 0, result.output
     assert not comment.exists()
-    assert "::notice::Skipped next: requirements.txt asks for SDK 3" in result.output
+    assert "::notice::Skipped legacy: requirements.txt asks for SDK 1 — HiveUp 2 validates it" in result.output
     assert "No integrations to validate." in result.output
     output_text = outputs.read_text()
     assert "directories<<EOF_directories\n\nEOF_directories" in output_text
-    assert "skipped_directories<<EOF_skipped_directories\nnext unpinned\n" in output_text
+    assert "skipped_directories<<EOF_skipped_directories\nlegacy current\n" in output_text
     assert "comment_path<<EOF_comment_path\n\nEOF_comment_path" in output_text
 
 
@@ -155,16 +157,16 @@ def test_ci_lists_skips_in_the_comment_when_other_integrations_are_validated(mix
 
     result = CliRunner().invoke(
         app,
-        ["ci", "current", "next", "--comment-file", str(comment), "--json"],
+        ["ci", "current", "next", "unpinned", "--comment-file", str(comment), "--json"],
     )
 
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output[result.output.index("{") :])
-    assert [skipped["integration"] for skipped in payload["skipped"]] == ["next"]
-    assert {entry["integration"] for entry in payload["results"]} == {"current"}
+    assert [skipped["integration"] for skipped in payload["skipped"]] == ["current"]
+    assert {entry["integration"] for entry in payload["results"]} == {"next", "unpinned"}
     markdown = comment.read_text()
-    assert "**Changed directories:** `current`" in markdown
-    assert "**Skipped:** `next` — requirements.txt asks for SDK 3 — HiveUp 3 validates it" in markdown
+    assert "**Changed directories:** `next unpinned`" in markdown
+    assert "**Skipped:** `current` — requirements.txt asks for SDK 2 — HiveUp 2 validates it" in markdown
 
 
 def test_skips_render_in_console_markdown_outputs_and_annotations(tmp_path: Path, capsys) -> None:

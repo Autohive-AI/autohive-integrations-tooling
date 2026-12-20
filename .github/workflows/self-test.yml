@@ -613,6 +613,13 @@ jobs:
             structure: failure
             code: failure
             failure_text: missing_in_code
+          - name: input drift fixture
+            directory: tests/examples/input-drift
+            integration: input-drift
+            outcome: failure
+            structure: failure
+            code: failure
+            failure_text: requirements.txt
           - name: legacy Netlify fixture
             directory: tests/examples/netlify
             integration: netlify
@@ -637,6 +644,16 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      # The fixtures pin SDK 2, which HiveUp 3 leaves to HiveUp 2. Pin them to SDK 3 so that
+      # HiveUp 3 validates them.
+      - name: Pin fixtures to SDK 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          for requirements in tests/examples/*/requirements.txt tests/sample-api/requirements.txt; do
+            sed -i -E 's/^autohive-integrations-sdk[^#]*$/autohive-integrations-sdk~=3.0.0rc1/' "$requirements"
+          done
 
       - name: Run local composite Action
         id: validate
@@ -711,15 +728,15 @@ jobs:
           cp -R tests/examples/good-integration sdk3-fixture
           printf 'autohive-integrations-sdk~=3.0.0rc1\n' > sdk3-fixture/requirements.txt
 
-      # input-drift has no requirements.txt, so HiveUp 3 validates it.
-      - name: Run local composite Action on SDK 2, SDK 3 and unpinned integrations
+      # good-integration pins SDK 2 and sdk-deprecated-pin pins SDK 1, so HiveUp 2 validates them.
+      - name: Run local composite Action on SDK 1, SDK 2 and SDK 3 integrations
         id: mixed
         uses: ./
         with:
-          directories: tests/examples/good-integration sdk3-fixture tests/examples/input-drift
+          directories: tests/examples/good-integration sdk3-fixture tests/examples/sdk-deprecated-pin
           post_comment: 'false'
 
-      - name: Verify only the SDK 2 integration was validated
+      - name: Verify only the SDK 3 integration was validated
         shell: bash
         env:
           DIRECTORIES: ${{ steps.mixed.outputs.directories }}
@@ -728,19 +745,19 @@ jobs:
           COMMENT_PATH: ${{ steps.mixed.outputs.comment_path }}
         run: |
           set -euo pipefail
-          [ "$DIRECTORIES" = tests/examples/good-integration ]
-          [ "$SKIPPED" = 'sdk3-fixture tests/examples/input-drift' ]
+          [ "$DIRECTORIES" = sdk3-fixture ]
+          [ "$SKIPPED" = 'tests/examples/good-integration tests/examples/sdk-deprecated-pin' ]
           [ "$STRUCTURE_RESULT" = success ]
           [ -f "$COMMENT_PATH" ]
-          grep -Fq 'Integration: good-integration' "$COMMENT_PATH"
-          grep -Fq '**Skipped:** `sdk3-fixture` — requirements.txt asks for SDK 3' "$COMMENT_PATH"
-          grep -Fq '**Skipped:** `tests/examples/input-drift` — requirements.txt has no SDK version' "$COMMENT_PATH"
+          grep -Fq 'Integration: sdk3-fixture' "$COMMENT_PATH"
+          grep -Fq '**Skipped:** `tests/examples/good-integration` — requirements.txt asks for SDK 2' "$COMMENT_PATH"
+          grep -Fq '**Skipped:** `tests/examples/sdk-deprecated-pin` — requirements.txt asks for SDK 1' "$COMMENT_PATH"
 
-      - name: Run local composite Action on integrations HiveUp 3 validates
+      - name: Run local composite Action on integrations HiveUp 2 validates
         id: skipped
         uses: ./
         with:
-          directories: sdk3-fixture tests/examples/input-drift
+          directories: tests/examples/good-integration tests/examples/sdk-deprecated-pin
           post_comment: 'false'
 
       - name: Verify everything was skipped without a comment
@@ -752,7 +769,7 @@ jobs:
         run: |
           set -euo pipefail
           [ -z "$DIRECTORIES" ]
-          [ "$SKIPPED" = 'sdk3-fixture tests/examples/input-drift' ]
+          [ "$SKIPPED" = 'tests/examples/good-integration tests/examples/sdk-deprecated-pin' ]
           [ -z "$COMMENT_PATH" ]
 
   test-action-changed-discovery:
@@ -771,6 +788,8 @@ jobs:
           git config user.name Test
           echo "base_ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           cp -R tests/examples/good-integration action-fixture
+          # HiveUp 3 validates SDK 3 integrations only.
+          printf 'autohive-integrations-sdk~=3.0.0rc1\n' > action-fixture/requirements.txt
           python - <<'PY'
           import json
           from pathlib import Path
@@ -829,6 +848,16 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      # The fixtures pin SDK 2, which HiveUp 3 leaves to HiveUp 2. Pin them to SDK 3 so that
+      # HiveUp 3 validates them.
+      - name: Pin fixtures to SDK 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          for requirements in tests/examples/*/requirements.txt tests/sample-api/requirements.txt; do
+            sed -i -E 's/^autohive-integrations-sdk[^#]*$/autohive-integrations-sdk~=3.0.0rc1/' "$requirements"
+          done
 
       - name: Create sticky comment
         uses: ./
