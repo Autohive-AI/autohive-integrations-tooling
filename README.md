@@ -396,6 +396,23 @@ fixtures. Update those fixtures yourself after changing auth modes or fields.
 
 `create` and `init` refuse non-empty directories by default. `--force` uses per-file atomic replacement with rollback for scaffold-owned files, preserves other developer files, and rejects symlinked targets or scaffold paths.
 
+An integration may opt out of unused optional dependency submodules with a
+root `.hiveup-package.json` file:
+
+```json
+{"exclude_dependencies": ["sqlglot/executor"]}
+```
+
+Paths are relative to the installed dependencies directory and must name a
+Python submodule file or directory, below the package root. Whole packages,
+metadata, globs, absolute paths, traversal and symlinked policy files are rejected.
+An exclusion that matches no packaged files fails the build, including with
+`--skip-validate`. The policy file is not shipped, installed dependencies are
+not modified, and integrations without a policy retain all dependency modules.
+Only exclude modules proven unused by the integration and its dependencies;
+run startup and regression tests against the resulting ZIP on the target runtime.
+Dependency metadata is preserved for inventory and advisory scanning.
+
 `hiveup package` produces a root-layout deployment ZIP containing Python source,
 `config.json`, the single validated icon, deliberate runtime files under
 `assets/` or `fonts/`, and generated `dependencies/`. It uses

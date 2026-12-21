@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from hiveup.core.deployment import (
     is_deployment_source,
@@ -26,6 +26,7 @@ TARGET_PLATFORMS = tuple(f"manylinux_2_{minor}_x86_64" for minor in range(34, 4,
 TARGET_PYTHON_VERSION = "3.13"
 ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 ZIP_FILE_MODE = 0o100644
+PACKAGE_OPTIONS_FILE = ".hiveup-package.json"
 
 
 class PackageBuildError(RuntimeError):
@@ -162,6 +163,7 @@ def write_package_zip(directory: Path, package_path: Path, dependencies: Path | 
     """Write an integration and staged dependencies atomically to a deployment ZIP root."""
 
     _validate_package_output(directory, package_path)
+    dependency_files = _dependency_files(directory, dependencies)
     package_path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
         dir=package_path.parent,
@@ -180,10 +182,7 @@ def write_package_zip(directory: Path, package_path: Path, dependencies: Path | 
             package_files = [
                 (path.relative_to(directory).as_posix(), path) for path in _package_files(directory, temporary_path)
             ]
-            if dependencies:
-                for path in dependencies.rglob("*"):
-                    if path.is_file() and not path.is_symlink() and path.suffix.lower() != ".pyc":
-                        package_files.append((f"dependencies/{path.relative_to(dependencies).as_posix()}", path))
+            package_files.extend(dependency_files)
             for archive_name, path in sorted(package_files):
                 _write_file(archive, path, archive_name)
         temporary_path.replace(package_path)
@@ -191,6 +190,54 @@ def write_package_zip(directory: Path, package_path: Path, dependencies: Path | 
         raise PackageBuildError(f"Could not write package {package_path}: {exc}") from exc
     finally:
         temporary_path.unlink(missing_ok=True)
+
+
+def _dependency_files(directory: Path, dependencies: Path | None) -> list[tuple[str, Path]]:
+    """Exclude explicitly reviewed optional dependency submodules from this ZIP only."""
+    options_path = directory / PACKAGE_OPTIONS_FILE
+    exclusions: list[str] = []
+    if options_path.exists() or options_path.is_symlink():
+        if not _is_regular_file(options_path):
+            raise PackageBuildError(f"{PACKAGE_OPTIONS_FILE} must be a regular, non-symlink file")
+        try:
+            options = json.loads(options_path.read_text(encoding="utf-8"))
+        except (ValueError, OSError) as exc:
+            raise PackageBuildError(f"Could not read {PACKAGE_OPTIONS_FILE}: {exc}") from exc
+        if not isinstance(options, dict) or set(options) != {"exclude_dependencies"}:
+            raise PackageBuildError(f"{PACKAGE_OPTIONS_FILE} must contain only exclude_dependencies")
+        exclusions = options["exclude_dependencies"]
+        if not isinstance(exclusions, list):
+            raise PackageBuildError("exclude_dependencies must be a list of Python submodule paths")
+        for exclusion in exclusions:
+            if not isinstance(exclusion, str):
+                raise PackageBuildError("Dependency exclusions must be Python submodule paths")
+            relative = PurePosixPath(exclusion)
+            parts = relative.parts
+            module_parts = (*parts[:-1], relative.stem) if relative.suffix == ".py" else parts
+            if (
+                len(parts) < 2
+                or relative.as_posix() != exclusion
+                or not all(part.isidentifier() for part in module_parts)
+            ):
+                raise PackageBuildError(f"Invalid dependency submodule exclusion: {exclusion!r}")
+
+    files = (
+        [
+            (path.relative_to(dependencies).as_posix(), path)
+            for path in dependencies.rglob("*")
+            if path.is_file() and not path.is_symlink() and path.suffix.lower() != ".pyc"
+        ]
+        if dependencies
+        else []
+    )
+    for exclusion in exclusions:
+        if not any(name == exclusion or name.startswith(exclusion + "/") for name, _ in files):
+            raise PackageBuildError(f"Dependency exclusion matched no packaged files: {exclusion}")
+    return [
+        (f"dependencies/{name}", path)
+        for name, path in files
+        if not any(name == exclusion or name.startswith(exclusion + "/") for exclusion in exclusions)
+    ]
 
 
 def _package_files(directory: Path, package_path: Path) -> list[Path]:
